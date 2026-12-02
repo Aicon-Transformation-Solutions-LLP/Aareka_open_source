@@ -99,6 +99,13 @@ export AAREKA_INGEST_URL="http://localhost:8080"
 export AAREKA_ORG_KEY="<the collector key the processor printed>"
 python aareka_sender.py --once
 ```
+On Windows PowerShell, set the same two variables with `$env:` instead of `export`:
+```powershell
+cd Aareka_open_source\Collector
+$env:AAREKA_INGEST_URL="http://localhost:8080"
+$env:AAREKA_ORG_KEY="<the collector key the processor printed>"
+python aareka_sender.py --once
+```
 You should see output like this (the numbers will differ):
 ```
   Aareka sender  ->  http://localhost:8080   source=local (gpu-node-01)
@@ -117,7 +124,9 @@ builds up from there. Each GPU learns its own idle power after five consecutive 
 at low use, which takes about five minutes at the default interval. You can change the
 interval in seconds with `AAREKA_INTERVAL`.
 
-On Windows PowerShell, set variables with `$env:AAREKA_ORG_KEY="..."` instead of `export`.
+On Windows PowerShell, set every other variable in this README the same way, for example
+`$env:AAREKA_INTERVAL="30"` instead of `export AAREKA_INTERVAL="30"`. Variables set this
+way last only for that PowerShell window, so set them again in each new window.
 
 ### Add energy per token
 

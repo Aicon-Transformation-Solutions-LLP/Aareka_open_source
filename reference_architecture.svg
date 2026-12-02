@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1660 1030" font-family="'Segoe UI', system-ui, -apple-system, Arial, sans-serif">
   <title>Aareka architecture</title>
-  <desc>A read-only collector on your machines sends readings to the Aareka processor, which attributes power, works out energy per token and GPU waste, stores everything in one database and serves the dashboard. Everything shown is in this repository and open source; the processor runs wherever you choose, or you can use the hosted service.</desc>
+  <desc>A read-only collector on your machines sends readings to the Aareka processor, which attributes power, works out energy per token and GPU waste, stores everything in one database and serves the dashboard. Everything shown is in this repository and open source, and it all runs on your own machines.</desc>
   <defs>
     <marker id="aBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b7dd8"/></marker>
     <marker id="aGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2f9e63"/></marker>
@@ -11,7 +11,7 @@
 
   <!-- title -->
   <text x="40" y="50" font-size="26" font-weight="700" fill="#0969da">Aareka — Architecture</text>
-  <text x="40" y="78" font-size="15" fill="#5c6b7a">Everything shown here is in this repository and open source under Apache 2.0. Run it all on your own machines, or point the collector at the hosted service instead.</text>
+  <text x="40" y="78" font-size="15" fill="#5c6b7a">Everything shown here is in this repository and open source under Apache 2.0, and it all runs on your own machines.</text>
 
   <!-- ================= YOUR MACHINES ================= -->
   <rect x="40" y="150" width="400" height="350" rx="16" fill="#fbfbfc" stroke="#e3e6ea" stroke-width="2"/>
@@ -46,7 +46,7 @@
   <text x="475" y="800" transform="rotate(-90 475 800)" text-anchor="middle" font-size="13" fill="#8a96a3">outbound only · no inbound ports</text>
 
   <!-- ================= PROCESSOR ================= -->
-  <rect x="505" y="150" width="1120" height="770" rx="16" fill="#fafafb" stroke="#e3e6ea" stroke-width="2"/>
+  <rect x="505" y="150" width="1120" height="600" rx="16" fill="#fafafb" stroke="#e3e6ea" stroke-width="2"/>
   <text x="530" y="182" font-size="19" fill="#4a5560">Aareka processor — the Processor/ folder · runs on any machine with Python: your server, your cloud account, or air-gapped</text>
 
   <!-- HTTPS front -->
@@ -96,11 +96,6 @@
   <text x="815" y="661" text-anchor="middle" font-size="13.5" fill="#c0552f">dashboard.html</text>
   <text x="815" y="683" text-anchor="middle" font-size="13.5" fill="#c0552f">rates · waste thresholds</text>
 
-  <!-- hosted option -->
-  <rect x="530" y="770" width="1070" height="110" rx="10" fill="#f4f5f7" stroke="#d9dee4" stroke-width="2"/>
-  <text x="1065" y="808" text-anchor="middle" font-size="16" font-weight="700" fill="#3a4653">Prefer not to run it yourself?</text>
-  <text x="1065" y="834" text-anchor="middle" font-size="15" fill="#4a5560">AICON Transformation Solutions also offers the processor as a hosted service.</text>
-  <text x="1065" y="858" text-anchor="middle" font-size="15" fill="#4a5560">Point the collector at aareka.aicontransformation.com instead of your own processor.</text>
 
   <!-- ================= ARROWS ================= -->
   <!-- data in -->
@@ -120,7 +115,7 @@
 
   <!-- your view -->
   <line x1="416" y1="612" x2="527" y2="612" stroke="#2f9e63" stroke-width="2.5" marker-end="url(#aGreen)"/>
-  <text x="472" y="604" text-anchor="middle" font-size="11.5" fill="#2f9e63">sign in + view</text>
+  <text x="472" y="604" text-anchor="middle" font-size="11.5" fill="#2f9e63">view</text>
   <line x1="527" y1="636" x2="418" y2="636" stroke="#2f9e63" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#aGreen)"/>
   <text x="472" y="652" text-anchor="middle" font-size="11" fill="#8a96a3">this site's data</text>
   <line x1="660" y1="655" x2="688" y2="655" stroke="#2f9e63" stroke-width="2.5" marker-end="url(#aGreen)"/>

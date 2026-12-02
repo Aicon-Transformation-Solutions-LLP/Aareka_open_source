@@ -90,7 +90,7 @@ from datetime import datetime, timezone
 import imp_server_power_source as sps
 import imp_token_meter as itm
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 
 def _iso_now() -> str:
@@ -320,17 +320,31 @@ def build_full_batch(sp: "sps.ServerPower", host: str, dept_map: dict):
     if node_reading is not None and sp.has_node_total:
         batch["node_total_w"] = round(node_reading.watts, 2)
         batch["node_total_method"] = node_reading.method.value
+    _add_est_total(batch, sp)
     return batch
+
+
+def _add_est_total(batch: dict, sp: "sps.ServerPower") -> None:
+    """With no whole-machine meter (BMC/IPMI), the parts read miss fans, storage,
+    network cards and power supply loss. Send the likely range for the whole
+    server, labelled as an estimate; it is never added to the measured figure."""
+    if not sp.low_confidence:
+        return
+    low, high = sp.est_total_range
+    batch["est_total"] = {"parts_w": round(sp.total_w, 2),
+                          "low_w": round(low, 2), "high_w": round(high, 2)}
 
 
 def build_flat_batch(sp: "sps.ServerPower", host: str) -> dict:
     """Fallback: watts only (no ownership). Stored but not attributed."""
-    return {
+    batch = {
         "host": host, "captured_at": _iso_now(), "collector_version": VERSION,
         "readings": [{"entity_id": r.entity_id, "scope": r.scope,
                       "watts": round(r.watts, 2), "method": r.method.value,
                       "tier": r.tier, "error_pct": r.error_pct} for r in sp.readings],
     }
+    _add_est_total(batch, sp)
+    return batch
 
 
 # ------------------------------------------------------- vCenter (VMware) source

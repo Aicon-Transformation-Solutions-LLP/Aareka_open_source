@@ -272,8 +272,14 @@ function kpis(hosts){
   const small = u => ' <span style="font-size:15px;font-weight:600">' + u + '</span>';
   const pueTxt = R.pue ? ' &times; PUE ' + num(R.pue, 2) : ' (no PUE set)';
   const carbon = R.carbon_g_per_kwh;
+  // servers with no BMC: the collector's likely range for the parts it could not read
+  const est = hosts.map(h => ((D.hosts || {})[h.host] || {}).est_total).filter(Boolean);
+  const tailLo = est.reduce((s, e) => s + e.low_w - e.parts_w, 0);
+  const tailHi = est.reduce((s, e) => s + e.high_w - e.parts_w, 0);
+  const noBmc = est.length + ' server' + (est.length === 1 ? '' : 's');
   return '<div class="kpis">' +
-    k('Datacenter power', fmtW(total), 'IT load, measured &middot; ' + hosts.length + ' server' + (hosts.length === 1 ? '' : 's')) +
+    k('Datacenter power', fmtW(total), 'IT load, measured &middot; ' + hosts.length + ' server' + (hosts.length === 1 ? '' : 's') +
+      (est.length ? '<br>likely ' + fmtW(total + tailLo) + ' to ' + fmtW(total + tailHi) + ' in total (' + noBmc + ' without a BMC)' : '')) +
     (hasElec()
       ? k('Facility cost / day', money(energyCost(kwhDay)), 'IT ' + money(kwhDay * R.electricity_rate_per_kwh) + pueTxt, 'cost')
       : k('Energy / day', fmtKWh(kwhDay), 'set an electricity rate below for cost')) +
@@ -292,6 +298,10 @@ function kpis(hosts){
       ? 'Power = measured IT load. Cost' + (carbon != null ? ' &amp; carbon' : '') + ' are <b>calculated from your rates</b>' +
         (R.pue ? ' and include facility overhead (cooling + UPS) at <b>PUE ' + num(R.pue, 2) + '</b> &mdash; a separate, configurable layer, never blended into the measured figure' : '') + '.'
       : 'Power = measured IT load. No rates set, so figures are in watts, kWh and GPU-hours: add your electricity rate and carbon factor under <b>Rates &amp; waste thresholds</b> below.') +
+    (est.length ? ' ' + noBmc + ' report' + (est.length === 1 ? 's' : '') + ' no whole-machine reading (BMC or IPMI), so fans, storage and ' +
+      'power supply losses there are not measured. They probably add another ' + fmtW(tailLo) + ' to ' + fmtW(tailHi) +
+      ', based on the usual 15 to 25% beyond the CPU, GPU and memory. This estimate is <b>not</b> included in power, cost or carbon; ' +
+      'give the collector read access to the BMC on each server to measure it.' : '') +
     '</div>';
 }
 

@@ -280,6 +280,11 @@ class Storage:
             CREATE TABLE IF NOT EXISTS host_sources(
                 org_id TEXT NOT NULL, host TEXT NOT NULL, source TEXT, last_seen TEXT,
                 PRIMARY KEY(org_id, host))""")
+        # Collector 0.7.1+: the likely whole-server range when there is no BMC.
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(host_sources)")}
+        for col in ("est_parts_w", "est_low_w", "est_high_w"):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE host_sources ADD COLUMN {col} REAL")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_gr_gpu ON gpu_readings(org_id, host, gpu_id, ts)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_i_org ON inference(org_id, received_at)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_ok_org ON org_keys(org_id)")
@@ -408,9 +413,24 @@ class Storage:
             (org_id, host, source, datetime.now(timezone.utc).isoformat()))
         self.conn.commit()
 
+    def set_host_estimate(self, org_id, host, est) -> None:
+        """Keep the latest batch's estimate for the whole server, or clear it when
+        the batch has none (a BMC reading, or an older collector)."""
+        vals = (est.parts_w, est.low_w, est.high_w) if est is not None else (None, None, None)
+        self.conn.execute(
+            "UPDATE host_sources SET est_parts_w=?, est_low_w=?, est_high_w=? "
+            "WHERE org_id=? AND host=?", (*vals, org_id, host))
+        self.conn.commit()
+
     def host_sources(self, org_id) -> dict:
         cur = self.conn.execute("SELECT host, source FROM host_sources WHERE org_id=?", (org_id,))
         return {h: s for h, s in cur.fetchall()}
+
+    def host_estimates(self, org_id) -> dict:
+        cur = self.conn.execute(
+            "SELECT host, est_parts_w, est_low_w, est_high_w FROM host_sources "
+            "WHERE org_id=? AND est_low_w IS NOT NULL", (org_id,))
+        return {h: {"parts_w": p, "low_w": lo, "high_w": hi} for h, p, lo, hi in cur.fetchall()}
 
     def latest_by_host(self, org_id) -> list[dict]:
         """Every workload row from the most recent batch of each host."""
@@ -757,6 +777,14 @@ class InferenceIn(BaseModel):
         return v
 
 
+class EstTotalIn(BaseModel):
+    """No BMC on this server: the parts measured, and the likely range for the
+    whole machine once fans, storage and power supply loss are included."""
+    parts_w: float
+    low_w: float
+    high_w: float
+
+
 class IngestBatch(BaseModel):
     host: str
     captured_at: Optional[str] = None
@@ -770,6 +798,20 @@ class IngestBatch(BaseModel):
     inference: Optional[InferenceIn] = None
     # Collector 0.7.0+: the mode it collected in. Older collectors leave it out.
     source: Optional[str] = None
+    # Collector 0.7.1+: sent only when the server has no BMC reading.
+    est_total: Optional[EstTotalIn] = None
+
+    @field_validator("est_total", mode="before")
+    @classmethod
+    def _sane_estimate(cls, v):
+        # a malformed estimate is treated as not reported; it never fails the batch
+        try:
+            p, lo, hi = (float(v[k]) for k in ("parts_w", "low_w", "high_w"))
+        except (TypeError, KeyError, ValueError):
+            return None
+        if not all(math.isfinite(x) for x in (p, lo, hi)) or not 0 < p <= lo <= hi <= p * 10:
+            return None
+        return {"parts_w": p, "low_w": lo, "high_w": hi}
 
     @field_validator("source", mode="before")
     @classmethod
@@ -1296,6 +1338,9 @@ def ingest(batch: IngestBatch, org_id: str = Depends(require_org)) -> dict:
                             detail="batch has no readings (gpus/cpu_readings/readings)")
     stored = STORE.insert_readings(org_id, batch.host, batch.captured_at, comps)
     STORE.set_host_source(org_id, batch.host, batch.source)
+    # a whole-machine reading makes any estimate unnecessary
+    STORE.set_host_estimate(org_id, batch.host,
+                            None if batch.node_total_w is not None else batch.est_total)
 
     # 2. attribute (if the batch carries topology + tags)
     attribution = attribute_batch(batch)
@@ -1348,8 +1393,10 @@ def attribution(limit: int = 50, org_id: str = Depends(require_org_any)) -> dict
 def snapshot(org_id: str = Depends(require_org_any)) -> dict:
     """The most recent batch from each server: power per workload, with its
     department and whether the split is exact or estimated."""
+    est = STORE.host_estimates(org_id)
     return {"org": org_id, "rows": STORE.latest_by_host(org_id),
-            "hosts": {h: {"source": s} for h, s in STORE.host_sources(org_id).items()}}
+            "hosts": {h: {"source": s, "est_total": est.get(h)}
+                      for h, s in STORE.host_sources(org_id).items()}}
 
 
 @app.get("/v1/rollup")

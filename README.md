@@ -62,10 +62,9 @@ What you can see on the dashboard:
 
 ## Quickstart
 
-There are two ways to try Aareka. In both, you run the same collector: a small program
-that reads your GPU machine and only makes outgoing connections.
-
-### Option A: run everything yourself
+Aareka has two parts, and you run both yourself. The collector is a small program that
+reads your GPU machine and only makes outgoing connections. The processor stores the
+readings and serves the dashboard.
 
 You need Python 3.9 or newer, and an NVIDIA GPU with its driver installed (so that
 `nvidia-smi` works) on the machine you want to measure. Everything below can run on that
@@ -119,16 +118,6 @@ at low use, which takes about five minutes at the default interval. You can chan
 interval in seconds with `AAREKA_INTERVAL`.
 
 On Windows PowerShell, set variables with `$env:AAREKA_ORG_KEY="..."` instead of `export`.
-
-### Option B: use the hosted service
-
-AICON Transformation Solutions also runs Aareka as a hosted service.
-
-1. Go to **aareka.aicontransformation.com**, choose **Create your account**, and copy your
-   collector key.
-2. Run the collector exactly as in step 3 above, but set
-   `AAREKA_INGEST_URL="https://aareka.aicontransformation.com"`.
-3. Open the dashboard at the same address.
 
 ### Add energy per token
 
@@ -422,8 +411,8 @@ decision for your team, carried out with your own scheduler (Kubernetes, Slurm o
 vSphere). **Aareka never acts on your systems.** This is deliberate: because it has no way
 to write to your systems, there is nothing in it for an attacker to misuse.
 
-You can run Aareka yourself, including in restricted or isolated environments where
-telemetry must not leave the site, or you can use the hosted service.
+Aareka runs entirely on your own machines, including in restricted or isolated
+environments where telemetry must not leave the site.
 
 ```
 [ Physical power and telemetry ]
@@ -509,8 +498,7 @@ live deployment.** Treat Aareka as a working foundation, not a finished product.
 
 Everything in this repository, including the collector, the processor and the dashboard,
 is open source under the Apache 2.0 licence. You can run it yourself, change it and build
-on it. AICON Transformation Solutions also offers Aareka as a hosted service, and support
-for teams that run it themselves.
+on it. AICON Transformation Solutions also offers support for teams that run it.
 
 See [LICENSE](LICENSE).
 

@@ -503,6 +503,20 @@ live deployment.** Treat Aareka as a working foundation, not a finished product.
 
 ---
 
+## Reporting a bug
+
+Bugs are tracked in this repository's
+[Issues](https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source/issues).
+To report one, open a
+[bug report](https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source/issues/new?template=bug_report.yml)
+and fill in the form: what happened, how to reproduce it, the collection mode, and your
+operating system and GPU. A free GitHub account is all you need.
+
+The repository is public, so remove collector keys, passwords, server names and internal
+addresses before you paste any output into a report.
+
+---
+
 ## Open source
 
 Everything in this repository, including the collector, the processor and the dashboard,

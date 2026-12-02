@@ -65,6 +65,10 @@ class NodeResult:
     gpu_tier: str = "none"
     cpu_tier: str = "none"
     detail: str = ""
+    # True: the total is a whole-machine reading (BMC/IPMI). False: it is the sum
+    # of the parts read, which misses fans, storage and power supply loss.
+    # None: not known (an older remote script that does not say).
+    whole_machine: Optional[bool] = None
 
     @property
     def total_w(self) -> float:
@@ -104,7 +108,8 @@ class LocalTransport(Transport):
                               detail="no telemetry on any rung")
         return NodeResult(spec.host, spec.rack, NodeStatus.OK,
                           measured_w=sp.measured_w, modeled_w=sp.modeled_w,
-                          gpu_tier=sp.gpu_tier, cpu_tier=sp.cpu_tier)
+                          gpu_tier=sp.gpu_tier, cpu_tier=sp.cpu_tier,
+                          whole_machine=sp.has_node_total)
 
 
 class SshTransport(Transport):
@@ -136,7 +141,8 @@ class SshTransport(Transport):
                               measured_w=d.get("measured_w", 0.0),
                               modeled_w=d.get("modeled_w", 0.0),
                               gpu_tier=d.get("gpu_tier", "none"),
-                              cpu_tier=d.get("cpu_tier", "none"))
+                              cpu_tier=d.get("cpu_tier", "none"),
+                              whole_machine=d.get("has_node_total"))
         except (ValueError, IndexError):
             return NodeResult(spec.host, spec.rack, NodeStatus.PARTIAL,
                               detail="unparseable remote output")

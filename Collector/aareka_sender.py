@@ -90,7 +90,7 @@ from datetime import datetime, timezone
 import imp_server_power_source as sps
 import imp_token_meter as itm
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 
 
 def _iso_now() -> str:
@@ -335,6 +335,16 @@ def _add_est_total(batch: dict, sp: "sps.ServerPower") -> None:
                           "low_w": round(low, 2), "high_w": round(high, 2)}
 
 
+def _est_from_parts(parts_w: float) -> "dict | None":
+    """The same likely range as _add_est_total, for modes that only know the sum
+    of the parts read (Kubernetes, and fleet servers without a BMC)."""
+    if parts_w <= 0:
+        return None
+    lo, hi = sps.ServerPower.TAIL_LOW, sps.ServerPower.TAIL_HIGH
+    return {"parts_w": round(parts_w, 2), "low_w": round(parts_w / (1 - lo), 2),
+            "high_w": round(parts_w / (1 - hi), 2)}
+
+
 def build_flat_batch(sp: "sps.ServerPower", host: str) -> dict:
     """Fallback: watts only (no ownership). Stored but not attributed."""
     batch = {
@@ -468,10 +478,15 @@ def build_k8s_batches(cfg: dict, reader=None, node_power=None) -> list:
                 "gpu_ids": list(pod.gpu_ids),
                 "department": dept_map.get(app) or dept_map.get(ns) or ns,
             })
+        # GPU (DCGM) + CPU package (RAPL) only: the parts, not a whole-machine reading
+        parts = [{"entity_id": "gpus", "scope": "gpu", "watts": round(pw.get("gpu_w", 0.0), 2),
+                  "method": "measured", "tier": "dcgm_exporter"},
+                 {"entity_id": "cpu", "scope": "cpu", "watts": round(pw.get("cpu_w", 0.0), 2),
+                  "method": "measured", "tier": "node_exporter"}]
         batches.append({"host": node, "captured_at": _iso_now(),
-                        "collector_version": VERSION, "gpus": [], "cpu_readings": [],
-                        "workloads": workloads,
-                        "node_total_w": round(total, 2), "node_total_method": "measured"})
+                        "collector_version": VERSION, "gpus": [],
+                        "cpu_readings": [p for p in parts if p["watts"] > 0],
+                        "workloads": workloads, "est_total": _est_from_parts(total)})
     return batches
 
 
@@ -496,13 +511,23 @@ def build_fleet_batches(cfg: dict, results=None) -> list:
         if r.status is not fleet.NodeStatus.OK or r.total_w <= 0:
             continue
         method = "measured" if r.measured_w >= r.modeled_w else "modeled"
-        batches.append({
+        batch = {
             "host": r.host, "captured_at": _iso_now(), "collector_version": VERSION,
             "gpus": [], "cpu_readings": [],
             "workloads": [{"id": r.host, "kind": "server", "cpu_share": 1.0,
                            "mem_mb": 0.0, "gpu_ids": [],
-                           "department": host_dept.get(r.host)}],
-            "node_total_w": round(r.total_w, 2), "node_total_method": method})
+                           "department": host_dept.get(r.host)}]}
+        if r.whole_machine:
+            batch.update(node_total_w=round(r.total_w, 2), node_total_method=method)
+        else:
+            # the sum of the parts read; only a known "no BMC" gets an estimate
+            batch["cpu_readings"] = [
+                {"entity_id": f"parts-{m}", "scope": "server", "watts": round(w, 2),
+                 "method": m, "tier": f"{r.gpu_tier}+{r.cpu_tier}"}
+                for w, m in ((r.measured_w, "measured"), (r.modeled_w, "modeled")) if w > 0]
+            if r.whole_machine is False:
+                batch["est_total"] = _est_from_parts(r.total_w)
+        batches.append(batch)
     return batches
 
 

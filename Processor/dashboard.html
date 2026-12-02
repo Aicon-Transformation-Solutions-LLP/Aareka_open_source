@@ -301,7 +301,7 @@ function kpis(hosts){
     (est.length ? ' ' + noBmc + ' report' + (est.length === 1 ? 's' : '') + ' no whole-machine reading (BMC or IPMI), so fans, storage and ' +
       'power supply losses there are not measured. They probably add another ' + fmtW(tailLo) + ' to ' + fmtW(tailHi) +
       ', based on the usual 15 to 25% beyond the CPU, GPU and memory. This estimate is <b>not</b> included in power, cost or carbon; ' +
-      'give the collector read access to the BMC on each server to measure it.' : '') +
+      'bare metal and fleet modes can read the BMC on each server to measure it.' : '') +
     '</div>';
 }
 

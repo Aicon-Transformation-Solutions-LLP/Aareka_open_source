@@ -1568,15 +1568,14 @@ async def _invalid_request(request: Request, exc: RequestValidationError):
         for e in exc.errors()]})
 
 _HERE = Path(__file__).parent
-_DASHBOARD = _HERE / "dashboard.html"                 # single site: no login
-_ACCOUNTS_DASHBOARD = _HERE / "tenant_dashboard.html"  # accounts: login + sign-up
+_DASHBOARD = _HERE / "dashboard.html"
 
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
-    """The dashboard. Single site: opens straight to this site's data.
-    Accounts mode: the sign-in dashboard, if it is installed next to this file."""
-    page = _ACCOUNTS_DASHBOARD if ACCOUNTS else _DASHBOARD
+    """The dashboard, in both modes. It asks /health which sign-in to offer:
+    the admin token on a single site, email and password with accounts."""
+    page = _DASHBOARD
     if not page.exists():
         return HTMLResponse(f"<p>Dashboard file {page.name} not found next to "
                             f"ingest_api.py.</p>", status_code=404)

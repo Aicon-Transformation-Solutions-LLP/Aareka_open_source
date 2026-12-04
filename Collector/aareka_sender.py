@@ -176,7 +176,7 @@ _NO_DETAILS = {"util_pct": None, "mem_used_mb": None, "mem_total_mb": None,
 
 
 # ------------------------------------------------------- virtual partitions (vGPU / MIG)
-# Ported from gpu_vm_collector.parse_vgpu_q so the sender reads the SAME partition
+# Reads the same partition
 # telemetry the engine expects. Reads `nvidia-smi vgpu -q` (a vGPU/MIG host).
 def _parse_vgpu_q(text: str, bus_to_index: "dict | None" = None) -> list[dict]:
     bus_to_index = bus_to_index or {}

@@ -598,7 +598,11 @@ states that could not be produced on demand. Aareka has not yet run on a product
 cluster. The `vcenter`, `kubernetes` and `fleet` modes and the whole-server readings from
 management controllers (Redfish and IPMI) are written to the published interfaces of those
 systems, but they have only been run against made-up responses, never against a real
-vCenter, Kubernetes cluster or management controller. Rack power from a PDU or DCIM system is
+vCenter, Kubernetes cluster or management controller. The automated tests in
+[`tests/`](tests) cover the processor's checks on access and incoming data, energy per
+token, GPU waste states, and the Redfish and IPMI readings, and run on every push; they do
+not cover the vCenter and Kubernetes connectors. To run them, install
+`requirements-dev.txt` and run `python -m pytest` in the repository folder. Rack power from a PDU or DCIM system is
 planned and not implemented. **We are looking for a design partner for the first
 live deployment.** Treat Aareka as a working foundation, not a finished product.
 

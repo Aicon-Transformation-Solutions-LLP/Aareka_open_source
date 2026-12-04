@@ -64,6 +64,7 @@ Run
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -299,6 +300,11 @@ class Storage:
         for col in ("est_parts_w", "est_low_w", "est_high_w"):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE host_sources ADD COLUMN {col} REAL")
+        # A collector key can be bound to one host name (or a pattern such as
+        # gpu-node-*); NULL means the key may send for any host.
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(org_keys)")}
+        if "host" not in have:
+            self.conn.execute("ALTER TABLE org_keys ADD COLUMN host TEXT")
         # Single site: the admin token, stored only as a hash.
         self.conn.execute("""
             CREATE TABLE IF NOT EXISTS site_secrets(
@@ -350,11 +356,27 @@ class Storage:
             return None
         return {"email": r[0], "password_hash": r[1], "salt": r[2], "org_id": r[3]}
 
-    def create_org_key(self, api_key, org_id, org_name) -> None:
+    def create_org_key(self, api_key, org_id, org_name, host=None) -> None:
         self.conn.execute(
-            "INSERT INTO org_keys(api_key,org_id,org_name,created_at) VALUES(?,?,?,?)",
-            (api_key, org_id, org_name, datetime.now(timezone.utc).isoformat()))
+            "INSERT INTO org_keys(api_key,org_id,org_name,created_at,host) VALUES(?,?,?,?,?)",
+            (api_key, org_id, org_name, datetime.now(timezone.utc).isoformat(), host))
         self.conn.commit()
+
+    def host_for_key(self, api_key) -> Optional[str]:
+        """The host name or pattern a key is bound to, or None for any host."""
+        cur = self.conn.execute("SELECT host FROM org_keys WHERE api_key=?", (api_key,))
+        r = cur.fetchone()
+        return r[0] if r else None
+
+    def list_org_keys(self, org_id) -> list[tuple]:
+        cur = self.conn.execute(
+            "SELECT host, created_at FROM org_keys WHERE org_id=? ORDER BY created_at", (org_id,))
+        return cur.fetchall()
+
+    def revoke_host_keys(self, org_id, host) -> int:
+        cur = self.conn.execute("DELETE FROM org_keys WHERE org_id=? AND host=?", (org_id, host))
+        self.conn.commit()
+        return cur.rowcount
 
     def org_for_key(self, api_key) -> Optional[str]:
         cur = self.conn.execute("SELECT org_id FROM org_keys WHERE api_key=?", (api_key,))
@@ -638,12 +660,22 @@ STORE = Storage(DB_PATH)
 WASTE_LOCK = threading.Lock()
 
 
-def new_site_key() -> str:
+def new_site_key(host: Optional[str] = None) -> str:
     """Single site: make a new collector key, store it and return it. Keys made
-    earlier keep working."""
+    earlier keep working. With a host (a name, or a pattern such as gpu-node-*)
+    the key is accepted only for batches from a matching host."""
     key = "ak_" + secrets.token_hex(16)
-    STORE.create_org_key(key, SITE_ORG, "This site")
+    STORE.create_org_key(key, SITE_ORG, "This site", host)
     return key
+
+
+def key_allows_host(api_key: str, host: str) -> bool:
+    """False when the key is bound to a host name or pattern that this host
+    does not match. Keys from AAREKA_API_KEYS or keys.json are never bound."""
+    if api_key in KEYS:
+        return True
+    bound = STORE.host_for_key(api_key)
+    return bound is None or fnmatch.fnmatchcase(host, bound)
 
 
 def _site_collector_key() -> None:
@@ -1455,7 +1487,12 @@ def signup(body: SignupIn) -> dict:
 
 
 @app.post("/v1/ingest")
-def ingest(batch: IngestBatch, org_id: str = Depends(require_org)) -> dict:
+def ingest(batch: IngestBatch, org_id: str = Depends(require_org),
+           x_aareka_key: Optional[str] = Header(default=None, alias="X-Aareka-Key")) -> dict:
+    # 0. a key made for one host cannot send readings for another
+    if not key_allows_host(x_aareka_key, batch.host):
+        log.warning("rejected: key is not for host %s", batch.host)
+        raise HTTPException(status_code=403, detail=f"this collector key is not for host {batch.host}")
     # 1. collect every component reading into the readings table
     comps = []
     for r in batch.readings:
@@ -1590,10 +1627,23 @@ def org_info(org_id: str = Depends(require_org_any)) -> dict:
 
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:2] == ["new-key"]:
+    if sys.argv[1:2] in (["new-key"], ["list-keys"], ["revoke-key"]):
         if ACCOUNTS:
             sys.exit("accounts mode: each organisation gets its key at sign-up")
-        print("New collector key (shown once; earlier keys still work): " + new_site_key())
+        args = sys.argv[2:]
+        host = args[args.index("--host") + 1] if "--host" in args[:-1] else None
+        if sys.argv[1] == "new-key":
+            print("New collector key (shown once; earlier keys still work): "
+                  + new_site_key(host)
+                  + (f"\nIt is accepted only for host {host}." if host else ""))
+        elif sys.argv[1] == "list-keys":
+            for h, created in STORE.list_org_keys(SITE_ORG):
+                print(f"{created}  {h or '(any host)'}")
+        else:
+            if not host:
+                sys.exit("usage: python ingest_api.py revoke-key --host NAME")
+            n = STORE.revoke_host_keys(SITE_ORG, host)
+            print(f"Revoked {n} key(s) for host {host}.")
         sys.exit(0)
     if sys.argv[1:2] == ["new-admin-token"]:
         if ACCOUNTS:

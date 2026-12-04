@@ -84,6 +84,20 @@ and is not printed again on later starts. If the collector key is lost, run
 `python ingest_api.py new-key` for another one; keys made earlier keep working. The data
 is kept in a local SQLite file called `aareka_ingest.db`.
 
+The first key can be shared by every collector. On a larger site it is safer to give each
+machine its own key, so that a key copied from one server cannot send readings in the
+name of another and can be withdrawn on its own:
+```bash
+python ingest_api.py new-key --host gpu-node-01      # accepted only for gpu-node-01
+python ingest_api.py new-key --host "gpu-node-*"     # any host whose name matches
+python ingest_api.py list-keys
+python ingest_api.py revoke-key --host gpu-node-01
+```
+The host name is the one the collector reports, which is the machine's hostname unless
+`AAREKA_HOST` sets it. A collector that reports for many machines (`vcenter`,
+`kubernetes` or `fleet` mode) needs a key without `--host`, or a pattern that matches all
+of them.
+
 All settings are optional. `AAREKA_DB_PATH` keeps the database somewhere else,
 `AAREKA_COLLECTOR_KEY` lets you choose your own collector key, and `AAREKA_ACCOUNTS=1`
 turns on accounts with logins, so that several organisations can share one processor.

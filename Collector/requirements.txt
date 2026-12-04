@@ -1,0 +1,7 @@
+# The collector needs only the Python standard library and the NVIDIA driver
+# (nvidia-smi). These packages are optional, each for one feature:
+#   psutil      estimated CPU power where the CPU energy counter cannot be read
+#   kubernetes  AAREKA_SOURCE=kubernetes
+#   pyVmomi     AAREKA_SOURCE=vcenter
+# Install only the ones you need, for example: pip install psutil==7.2.2
+psutil==7.2.2

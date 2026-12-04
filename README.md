@@ -75,7 +75,7 @@ out the figures and serves the dashboard.
 ```bash
 git clone https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source.git
 cd Aareka_open_source/Processor
-pip install fastapi "uvicorn[standard]"
+pip install -r requirements.txt
 python ingest_api.py
 ```
 The first time the processor starts, it prints a **collector key** for step 3 and an

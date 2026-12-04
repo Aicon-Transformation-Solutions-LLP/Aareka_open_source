@@ -21,7 +21,14 @@ Endpoint spec (AAREKA_METRICS_URL), entries separated by ";":
     <metrics url>[|model=<label>][|gpus=<i,j>]
     e.g.  http://127.0.0.1:8080/metrics|model=llama3.2-3b|gpus=0
   model= labels servers whose counters carry no model name (llama.cpp);
-  gpus=  binds a server to the GPU indices it runs on (default: all GPUs).
+  gpus=  binds a server to the GPU indices it runs on. The server must run on
+         this machine, since the energy is read from this machine's GPUs.
+         Without gpus=: the only GPU if the machine has one; otherwise the
+         GPUs used by the process
+         listening on the URL's port and its child processes (Linux, a URL on
+         this machine). If neither works, metering stops at start with a
+         message asking for gpus=, rather than charging every GPU's energy to
+         the server.
 
 Standard library only.
 """
@@ -32,9 +39,11 @@ import glob
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -308,6 +317,156 @@ def parse_endpoints(spec):
     return eps
 
 
+# --------------------------------------------------------------------------
+# Which GPUs serve an endpoint (when gpus= is not given)
+# --------------------------------------------------------------------------
+
+
+def _local_port(url):
+    """The TCP port of a URL on this machine, or None for another machine."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    local = (host in ("localhost", "::1", "0.0.0.0", "")
+             or host.startswith("127.") or host == socket.gethostname().lower())
+    if not local:
+        return None
+    try:
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _listening_pids(port, proc="/proc"):
+    """PIDs holding a socket that listens on this TCP port (Linux /proc)."""
+    inodes = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            with open(os.path.join(proc, "net", name)) as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            f = row.split()
+            # f[1] local address "IP:PORT" in hex, f[3] state (0A = LISTEN), f[9] inode
+            if len(f) > 9 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:
+                inodes.add(f[9])
+    pids = set()
+    if not inodes:
+        return pids
+    for fd_dir in glob.glob(os.path.join(proc, "[0-9]*", "fd")):
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue        # another user's process: not readable without root
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                pids.add(int(os.path.basename(os.path.dirname(fd_dir))))
+                break
+    return pids
+
+
+def _with_descendants(roots, proc="/proc"):
+    """The given PIDs and every process started under them. Model servers such
+    as vLLM and SGLang run the GPU work in child processes."""
+    children = {}
+    for stat in glob.glob(os.path.join(proc, "[0-9]*", "stat")):
+        try:
+            with open(stat) as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        pid = int(os.path.basename(os.path.dirname(stat)))
+        children.setdefault(int(fields[1]), []).append(pid)
+    out, todo = set(roots), list(roots)
+    while todo:
+        for c in children.get(todo.pop(), []):
+            if c not in out:
+                out.add(c)
+                todo.append(c)
+    return out
+
+
+def _gpus_of_pids(pids, run=subprocess.run):
+    """GPU indices on which any of these PIDs has a compute context."""
+    exe = shutil.which("nvidia-smi")
+    if not exe or not pids:
+        return []
+    q = dict(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+             timeout=15)
+    idx = {}
+    for line in run([exe, "--query-gpu=index,uuid", "--format=csv,noheader"], **q).stdout.splitlines():
+        i, _, uuid = line.partition(",")
+        if uuid.strip():
+            idx[uuid.strip()] = int(i)
+    found = set()
+    for line in run([exe, "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader"],
+                    **q).stdout.splitlines():
+        pid, _, uuid = line.partition(",")
+        if pid.strip().isdigit() and int(pid) in pids and uuid.strip() in idx:
+            found.add(idx[uuid.strip()])
+    return sorted(found)
+
+
+def find_serving_gpus(url):
+    """(gpu indices, how they were found) for the server behind this URL, or
+    ([], why not)."""
+    port = _local_port(url)
+    if port is None:
+        return [], "the URL is not on this machine"
+    if not os.path.isdir("/proc/self/fd"):
+        return [], "finding the serving process needs Linux"
+    pids = _listening_pids(port)
+    if not pids:
+        return [], ("no process readable by this user is listening on port %d "
+                    "(is the server running, or running as another user?)" % port)
+    gpus = _gpus_of_pids(_with_descendants(pids))
+    if not gpus:
+        return [], "the process on port %d holds no GPU" % port
+    return gpus, "used by process %s on port %d" % (",".join(map(str, sorted(pids))), port)
+
+
+def resolve_endpoint_gpus(endpoints, all_gpus, finder=find_serving_gpus):
+    """Fill in ep["gpus"] for endpoints that did not set gpus=, and return one
+    line per endpoint saying where its GPUs came from. Raises RuntimeError if
+    an endpoint's GPUs cannot be told on a machine with more than one GPU:
+    charging all of them to one server would overstate its energy per token."""
+    notes = []
+    for ep in endpoints:
+        if ep.get("gpus") is not None:
+            missing = [g for g in ep["gpus"] if g not in all_gpus]
+            if missing:
+                raise RuntimeError("%s: gpus=%s, but this machine has no GPU %s (it has %s)"
+                                   % (ep["url"], ",".join(map(str, ep["gpus"])),
+                                      ",".join(map(str, missing)),
+                                      ",".join(map(str, all_gpus)) or "none"))
+            how = "set with gpus="
+        elif _local_port(ep["url"]) is None:
+            # the energy comes from this machine's GPUs, so a server elsewhere
+            # cannot be measured from here
+            raise RuntimeError(
+                "%s is not on this machine. Energy per token uses this machine's GPUs, "
+                "so run the collector on the inference server itself. If the address "
+                "is this machine, add |gpus=<i,j> to its entry in AAREKA_METRICS_URL."
+                % ep["url"])
+        elif len(all_gpus) == 1:
+            ep["gpus"] = list(all_gpus)
+            how = "the only GPU on this machine"
+        else:
+            gpus, how = finder(ep["url"])
+            if not gpus:
+                raise RuntimeError(
+                    "%s: this machine has %d GPUs and the ones serving it could not be "
+                    "found (%s). Add |gpus=<i,j> to its entry in AAREKA_METRICS_URL, "
+                    "for example %s|gpus=0" % (ep["url"], len(all_gpus), how, ep["url"]))
+            ep["gpus"] = gpus
+        notes.append("%s: GPU %s (%s)" % (ep["url"], ",".join(map(str, ep["gpus"])), how))
+    return notes
+
+
 def _fetch(url, timeout=10):
     req = urllib.request.Request(url, headers={"Accept": "text/plain"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -337,9 +496,15 @@ class InferenceMeter(object):
         self.running = False
         self.thread = None
         self.window_start = None
+        self.gpu_notes = []
 
     def start(self):
         self.gpu.start()
+        try:
+            self.gpu_notes = resolve_endpoint_gpus(self.endpoints, self.gpu.gpu_list())
+        except RuntimeError:
+            self.gpu.stop()
+            raise
         self.rapl.start()
         now = time.time()
         for ep in self.endpoints:

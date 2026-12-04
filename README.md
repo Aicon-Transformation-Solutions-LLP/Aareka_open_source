@@ -171,6 +171,15 @@ export AAREKA_METRICS_URL="http://127.0.0.1:8000/metrics|gpus=0"
 # export AAREKA_METRICS_URL="http://127.0.0.1:8080/metrics|model=llama3.2-3b|gpus=0"
 # several servers: join entries with ";"   format: <url>[|model=<label>][|gpus=<i,j>]
 ```
+The inference server must run on the same machine as the collector, because the energy is
+read from that machine's GPUs. `gpus=` names the GPUs the server uses. Without it, the
+collector uses the only GPU when the machine has one. When it has several, the collector
+looks up the process listening on the metrics port and the GPUs that process and its child
+processes use (on Linux, when it runs as the same user as the server or as root), and
+prints what it found when it starts. If it cannot tell, token metering stops at start
+with a message asking for `gpus=`, so that the energy of every GPU on the machine is
+never charged to one server.
+
 The collector only reads your server's counters. It never runs or touches your models.
 With token metering on, the first send waits one interval so that it has a full period to
 measure. Machines that only train models can skip this step; power attribution and GPU

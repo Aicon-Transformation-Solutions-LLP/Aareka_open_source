@@ -63,9 +63,16 @@ not need access to your models, prompts or responses.
   - SGLang needs to be started with `--enable-metrics`.
   - llama.cpp needs to be started with `--metrics`.
   - Ollama and LM Studio don't publish token metrics, so they are not supported yet.
-- **The Collector must be able to reach that page.** Run it on the same machine as the
-  inference server, or on a machine that can reach it over your internal network — for
-  example `http://<server>:8000/metrics` for vLLM.
+- **The Collector must run on the inference server itself.** It measures the energy of
+  that machine's GPUs with `nvidia-smi`, so it reads the metrics page on the same machine,
+  for example `http://127.0.0.1:8000/metrics` for vLLM.
+- **On a machine with more than one GPU, Aareka must know which GPUs the server uses.**
+  On Linux it finds them itself: it looks up the process listening on the metrics port
+  and the GPUs that process and its child processes use. This needs the Collector to run
+  as the same user as the inference server, or as root. If the GPUs cannot be found, for
+  example because the server runs in a container with its own network, token metering
+  stops at start with a message, and you add `|gpus=<i,j>` to the address. It never
+  charges every GPU's energy to one server.
 - **If your metrics page needs a login, or only your monitoring system may read it,**
   allow the Collector's machine to read it. The Collector cannot send credentials to the
   metrics page yet.

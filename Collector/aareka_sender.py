@@ -692,6 +692,8 @@ def main():
             meter = None
         else:
             # the first send needs a measured window, so wait one interval first
+            for note in meter.gpu_notes:
+                print(f"  energy per token: {note}")
             print(f"  metering tokens from {cfg['metrics']}; first send in "
                   f"{cfg['interval']}s")
     try:

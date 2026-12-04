@@ -354,6 +354,10 @@ server {
     }
 }
 ```
+To run the processor and the collectors as services that start with the machine, sample
+systemd units and environment files are in [`deploy/systemd/`](deploy/systemd). Both run
+as an unprivileged `aareka` user, and the collector key stays in a file only root can read.
+
 The processor keeps listening on 127.0.0.1, so only the proxy can reach it. The
 collectors then use `AAREKA_INGEST_URL="https://aareka.example.internal"`. If your
 certificate comes from an internal authority, add that authority to the trust store of

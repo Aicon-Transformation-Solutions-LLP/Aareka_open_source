@@ -1,0 +1,39 @@
+# Aareka collector as a systemd service, on each GPU server. A sample.
+#
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin aareka
+#   sudo git clone https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source.git /opt/aareka
+#   sudo install -D -m 0600 collector.env.example /etc/aareka/collector.env   # then edit it
+#   sudo cp aareka-collector.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aareka-collector
+#
+# It runs as its own unprivileged user, not root. It reads nvidia-smi and, if
+# configured, the BMC; it only reads. Without root, Linux usually hides the
+# CPU energy counter (RAPL), so CPU power is estimated or left out unless a
+# BMC is configured. For energy per token on a machine with several GPUs,
+# the collector finds the serving GPUs only for a server running as the same
+# user; otherwise set gpus= in AAREKA_METRICS_URL.
+
+[Unit]
+Description=Aareka collector (reads power and sends it to the processor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aareka
+Group=aareka
+WorkingDirectory=/opt/aareka/Collector
+EnvironmentFile=/etc/aareka/collector.env
+ExecStart=/usr/bin/python3 aareka_sender.py
+Restart=on-failure
+RestartSec=10
+
+# Read-only on this machine. Not PrivateDevices: nvidia-smi needs /dev/nvidia*.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

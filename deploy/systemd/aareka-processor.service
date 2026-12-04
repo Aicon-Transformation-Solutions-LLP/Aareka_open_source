@@ -1,0 +1,43 @@
+# Aareka processor as a systemd service. A sample: adjust paths and user.
+#
+#   sudo useradd --system --home /var/lib/aareka --shell /usr/sbin/nologin aareka
+#   sudo git clone https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source.git /opt/aareka
+#   sudo python3 -m venv /opt/aareka/venv
+#   sudo /opt/aareka/venv/bin/pip install -r /opt/aareka/Processor/requirements.txt
+#   sudo install -d -o aareka -g aareka -m 0700 /var/lib/aareka
+#   sudo install -D -m 0600 processor.env.example /etc/aareka/processor.env   # then edit it
+#   sudo cp aareka-processor.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aareka-processor
+#
+# The admin token and the first collector key are printed once, on the first
+# start: read them with  journalctl -u aareka-processor  and then keep them
+# somewhere safe. Or set AAREKA_ADMIN_TOKEN and AAREKA_COLLECTOR_KEY in the
+# environment file, and nothing is printed.
+
+[Unit]
+Description=Aareka processor (receives readings, serves the dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aareka
+Group=aareka
+WorkingDirectory=/opt/aareka/Processor
+EnvironmentFile=/etc/aareka/processor.env
+ExecStart=/opt/aareka/venv/bin/python ingest_api.py
+Restart=on-failure
+RestartSec=5
+
+# It only needs to write its database.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/aareka
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

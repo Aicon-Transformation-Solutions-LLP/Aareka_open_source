@@ -638,30 +638,35 @@ STORE = Storage(DB_PATH)
 WASTE_LOCK = threading.Lock()
 
 
-def _site_collector_key() -> Optional[str]:
-    """Single-site mode: the one collector key for this site - from
-    AAREKA_COLLECTOR_KEY, else the one made on an earlier start, else a new one."""
+def new_site_key() -> str:
+    """Single site: make a new collector key, store it and return it. Keys made
+    earlier keep working."""
+    key = "ak_" + secrets.token_hex(16)
+    STORE.create_org_key(key, SITE_ORG, "This site")
+    return key
+
+
+def _site_collector_key() -> None:
+    """Single site: register AAREKA_COLLECTOR_KEY if it is set. Otherwise make a
+    key on the very first start and print it that one time only, so it does
+    not end up in every service log on every restart."""
     if ACCOUNTS:
-        return None
+        return
     env_key = (os.environ.get("AAREKA_COLLECTOR_KEY") or "").strip()
     if env_key:
         if STORE.org_for_key(env_key) is None:
             STORE.create_org_key(env_key, SITE_ORG, "This site")
-        return env_key
-    key = STORE.key_for_org(SITE_ORG)
-    if not key:
-        key = "ak_" + secrets.token_hex(16)
-        STORE.create_org_key(key, SITE_ORG, "This site")
-    return key
+        return
+    if STORE.org_id_exists(SITE_ORG):
+        return
+    key = new_site_key()
+    print("\n  Aareka processor, single site\n"
+          "  Collector key (shown once, keep it safe): " + key +
+          "\n  Set AAREKA_ORG_KEY to this on every collector."
+          "\n  Lost it? Run: python ingest_api.py new-key\n", flush=True)
 
 
-SITE_KEY = _site_collector_key()
-if SITE_KEY:
-    # Printed so the person who starts the processor can paste it into each
-    # collector. It is never sent to the dashboard, which has no login here.
-    print("\n  Aareka processor - single site (no accounts)\n"
-          f"  Collector key: {SITE_KEY}\n"
-          "  Set AAREKA_ORG_KEY to this on every collector.\n", flush=True)
+_site_collector_key()
 
 
 def new_admin_token() -> str:
@@ -1585,6 +1590,11 @@ def org_info(org_id: str = Depends(require_org_any)) -> dict:
 
 if __name__ == "__main__":
     import sys
+    if sys.argv[1:2] == ["new-key"]:
+        if ACCOUNTS:
+            sys.exit("accounts mode: each organisation gets its key at sign-up")
+        print("New collector key (shown once; earlier keys still work): " + new_site_key())
+        sys.exit(0)
     if sys.argv[1:2] == ["new-admin-token"]:
         if ACCOUNTS:
             sys.exit("accounts mode has logins, not an admin token")

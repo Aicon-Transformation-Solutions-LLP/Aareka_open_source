@@ -79,8 +79,10 @@ pip install fastapi "uvicorn[standard]"
 python ingest_api.py
 ```
 The first time the processor starts, it prints a **collector key** for step 3 and an
-**admin token** for the dashboard, as a link. Copy both: the admin token is shown only
-this once. The data is kept in a local SQLite file called `aareka_ingest.db`.
+**admin token** for the dashboard, as a link. Copy both: each is shown only this once
+and is not printed again on later starts. If the collector key is lost, run
+`python ingest_api.py new-key` for another one; keys made earlier keep working. The data
+is kept in a local SQLite file called `aareka_ingest.db`.
 
 All settings are optional. `AAREKA_DB_PATH` keeps the database somewhere else,
 `AAREKA_COLLECTOR_KEY` lets you choose your own collector key, and `AAREKA_ACCOUNTS=1`

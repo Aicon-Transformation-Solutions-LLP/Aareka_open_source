@@ -81,7 +81,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # The real engine (already in this folder) - the brains, unchanged.
@@ -789,6 +790,14 @@ MAX_GPUS = 256        # GPUs (or MIG instances) in one batch
 MAX_ROWS = 10000      # readings, CPU readings or workloads in one batch
 MAX_SHARERS = 1024    # workloads sharing one GPU
 MAX_ENDPOINTS = 256   # inference endpoints in one window, and models per endpoint
+MAX_WATTS = 200_000   # one reading: above a whole rack, far above any one server
+MAX_MEM_MB = 64 * 1024 * 1024   # 64 TiB, more memory than any one server holds
+
+
+def _watts(v: float, name: str = "watts") -> float:
+    if not math.isfinite(v) or v < 0 or v > MAX_WATTS:
+        raise ValueError(f"{name} must be a finite number from 0 to {MAX_WATTS}")
+    return v
 
 
 class _Bounded(BaseModel):
@@ -807,9 +816,7 @@ class Reading(_Bounded):
     @field_validator("watts")
     @classmethod
     def _finite_nonneg(cls, v: float) -> float:
-        if not math.isfinite(v) or v < 0:
-            raise ValueError("watts must be a finite, non-negative number")
-        return v
+        return _watts(v)
 
     @field_validator("method")
     @classmethod
@@ -839,9 +846,7 @@ class GpuIn(_Bounded):
     @field_validator("watts")
     @classmethod
     def _finite(cls, v):
-        if not math.isfinite(v) or v < 0:
-            raise ValueError("watts must be finite, non-negative")
-        return v
+        return _watts(v)
 
     @field_validator("util_pct", "mem_used_mb", "mem_total_mb", mode="before")
     @classmethod
@@ -876,6 +881,20 @@ class WorkloadIn(_Bounded):
     mem_mb: float = 0.0
     gpu_ids: list[str] = Field(default_factory=list, max_length=MAX_GPUS)
     department: Optional[str] = None           # (C) the ownership tag; None -> unmapped
+
+    @field_validator("cpu_share")
+    @classmethod
+    def _share(cls, v):
+        if not math.isfinite(v) or not 0 <= v <= 1:
+            raise ValueError("cpu_share must be a fraction from 0 to 1")
+        return v
+
+    @field_validator("mem_mb")
+    @classmethod
+    def _mem(cls, v):
+        if not math.isfinite(v) or not 0 <= v <= MAX_MEM_MB:
+            raise ValueError(f"mem_mb must be a number from 0 to {MAX_MEM_MB}")
+        return v
 
 
 class ModelTokensIn(_Bounded):
@@ -957,6 +976,11 @@ class IngestBatch(_Bounded):
         if not all(math.isfinite(x) for x in (p, lo, hi)) or not 0 < p <= lo <= hi <= p * 10:
             return None
         return {"parts_w": p, "low_w": lo, "high_w": hi}
+
+    @field_validator("node_total_w")
+    @classmethod
+    def _node_total(cls, v):
+        return None if v is None else _watts(v, "node_total_w")
 
     @field_validator("source", mode="before")
     @classmethod
@@ -1483,6 +1507,16 @@ class BodyLimit:
 
 
 app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid_request(request: Request, exc: RequestValidationError):
+    """422 with which field failed and why. The offending value is left out:
+    echoing a NaN back made the reply itself fail, and echoing a huge field
+    back would send it twice."""
+    return JSONResponse(status_code=422, content={"detail": [
+        {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")}
+        for e in exc.errors()]})
 
 _HERE = Path(__file__).parent
 _DASHBOARD = _HERE / "dashboard.html"                 # single site: no login

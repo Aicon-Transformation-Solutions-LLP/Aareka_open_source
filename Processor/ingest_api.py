@@ -109,6 +109,8 @@ def _truthy(name: str) -> bool:
 
 ACCOUNTS = _truthy("AAREKA_ACCOUNTS")
 SITE_ORG = "site"
+# A batch stamped more than this far ahead of the processor's clock is refused.
+FUTURE_TOLERANCE_S = 300
 # Single site only: open, no-token access to the dashboard for requests from this
 # machine itself (the old behaviour). Off by default.
 OPEN_DASHBOARD = _truthy("AAREKA_OPEN_DASHBOARD") and not ACCOUNTS
@@ -614,10 +616,13 @@ class Storage:
         in time order with the given thresholds. Returns readings replayed."""
         for table in ("gpu_waste_state", "gpu_spells", "gpu_waste_daily"):
             self.conn.execute(f"DELETE FROM {table} WHERE org_id=?", (org_id,))
+        # Readings stamped in the future (earlier versions accepted them) are
+        # skipped: replayed, they would hold every GPU's state at that time.
         cur = self.conn.execute(
             "SELECT host,gpu_id,ts,watts,method,mode,util_pct,mem_used_mb,mem_total_mb,"
-            "gpu_model,owners FROM gpu_readings WHERE org_id=? ORDER BY host,gpu_id,ts,id",
-            (org_id,))
+            "gpu_model,owners FROM gpu_readings WHERE org_id=? AND ts<=? "
+            "ORDER BY host,gpu_id,ts,id",
+            (org_id, time.time() + FUTURE_TOLERANCE_S))
         cols = [c[0] for c in cur.description]
         key, tracker, n = None, None, 0
         for row in cur.fetchall():
@@ -665,6 +670,31 @@ STORE = Storage(DB_PATH)
 # Classifying a new batch and rebuilding after a threshold change both rewrite
 # the derived waste tables; this keeps the two from interleaving.
 WASTE_LOCK = threading.Lock()
+
+
+def _repair_future_states() -> None:
+    """An earlier version accepted readings stamped in the future, and one such
+    reading stops a GPU's state from moving until that time arrives. If any
+    stored GPU state is stamped ahead of now, rebuild that organisation's GPU
+    waste from its readings, leaving the future ones out. Nothing is deleted
+    from the raw readings."""
+    limit = time.time() + FUTURE_TOLERANCE_S
+    orgs = set()
+    for org_id, state in STORE.conn.execute("SELECT org_id, state FROM gpu_waste_state"):
+        try:
+            ts = (json.loads(state).get("prev") or {}).get("ts")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(ts, (int, float)) and ts > limit:
+            orgs.add(org_id)
+    for org_id in sorted(orgs):
+        with WASTE_LOCK:
+            n = STORE.rebuild_waste(org_id, waste.resolve_thresholds(STORE.get_settings(org_id)))
+        log.warning("org %s had GPU readings stamped in the future; GPU waste rebuilt "
+                    "from %d readings without them", org_id, n)
+
+
+_repair_future_states()
 
 
 def new_site_key(host: Optional[str] = None) -> str:
@@ -976,6 +1006,25 @@ class IngestBatch(_Bounded):
         if not all(math.isfinite(x) for x in (p, lo, hi)) or not 0 < p <= lo <= hi <= p * 10:
             return None
         return {"parts_w": p, "low_w": lo, "high_w": hi}
+
+    @field_validator("captured_at")
+    @classmethod
+    def _when(cls, v):
+        # The time the readings were taken. Missing means "now", as before. A
+        # time that cannot be read, or one more than five minutes ahead of this
+        # processor's clock, is refused rather than guessed: a reading from the
+        # future would hold the GPU's state until that time arrives.
+        if v is None:
+            return None
+        ts = _epoch(v)
+        if ts is None:
+            raise ValueError("captured_at must be an ISO 8601 time, for example "
+                             "2026-01-31T12:00:00+00:00")
+        ahead = ts - time.time()
+        if ahead > FUTURE_TOLERANCE_S:
+            raise ValueError(f"captured_at is {ahead:.0f} s ahead of the processor's clock; "
+                             "check the clock on the sending machine (NTP)")
+        return v
 
     @field_validator("node_total_w")
     @classmethod

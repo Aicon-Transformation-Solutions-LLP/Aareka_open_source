@@ -108,7 +108,8 @@ otherwise. If collectors on other machines need to send to it, start it with
 reverse proxy as described in "Sending over the network" below. `PORT` changes the port.
 The processor refuses a batch larger than 8 MB (`AAREKA_MAX_BODY_BYTES` changes this), as
 well as one with implausibly long lists or text fields; a real server's batch is far
-smaller.
+smaller. It also refuses readings stamped more than five minutes ahead of its own clock,
+so keep the clocks of the processor and the collectors in step (NTP).
 
 **2. Open the dashboard.** Open the link the processor printed, which looks like
 `http://127.0.0.1:8080/#admin=adm_...`. The browser remembers the admin token, so after

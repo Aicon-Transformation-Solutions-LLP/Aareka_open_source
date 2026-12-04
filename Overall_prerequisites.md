@@ -69,7 +69,7 @@ not need access to your models, prompts or responses.
 - **On a machine with more than one GPU, Aareka must know which GPUs the server uses.**
   On Linux it finds them itself: it looks up the process listening on the metrics port
   and the GPUs that process and its child processes use. This needs the Collector to run
-  as the same user as the inference server, or as root. If the GPUs cannot be found, for
+  as the same user as the inference server. If the GPUs cannot be found, for
   example because the server runs in a container with its own network, token metering
   stops at start with a message, and you add `|gpus=<i,j>` to the address. It never
   charges every GPU's energy to one server.
@@ -89,14 +89,18 @@ You should see lines containing `tokens_total`.
 
 ## 5. To measure CPU power
 
-- **On Linux:** the Collector reads the CPU's built-in energy meter automatically —
-  a real measurement. You just need permission to read it (usually root).
-- **On Windows:** there is no such meter, so CPU power can only be **estimated**.
-  For the estimate, install one small package:
+- **On Linux:** the Collector reads the CPU's built-in energy counter (RAPL) when it can,
+  which gives a real measurement. Most Linux kernels let only root read this counter. The
+  Collector does not need root, and we advise against running it as root, so on most
+  machines the counter is not readable and CPU power is not measured.
+- **Without the counter (and on Windows, which has none):** CPU power can only be
+  **estimated** from CPU use. For the estimate, install one small package:
   ```bash
   pip install psutil
   ```
-  Without it, CPU power is simply left out — never guessed.
+  The estimate is labelled as one. Without `psutil`, CPU power is left out, never guessed.
+- **For measured power without root,** give the Collector read access to the server's
+  management controller (section 6). Its reading covers the whole machine, CPUs included.
 
 ---
 
@@ -173,8 +177,9 @@ python imp_live.py
 
 ## 9. Collecting across a whole estate — vCenter, Kubernetes, or a fleet (beta)
 
-These modes are **beta**: built and tested against fixtures, and validated against your
-real environment on first connect. Pick one with `AAREKA_SOURCE`. They measure power and
+These modes are **beta**: written to the published interfaces of vCenter, Kubernetes and
+Prometheus, but run so far only against made-up responses, never against a real vCenter
+or cluster. Pick one with `AAREKA_SOURCE`. They measure power and
 ownership; GPU waste is not available in these modes yet (section 3).
 
 **VMware / vCenter** (`AAREKA_SOURCE=vcenter`) — one machine reaches vCenter; nothing to

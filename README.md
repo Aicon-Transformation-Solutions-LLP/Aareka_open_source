@@ -175,7 +175,7 @@ The inference server must run on the same machine as the collector, because the 
 read from that machine's GPUs. `gpus=` names the GPUs the server uses. Without it, the
 collector uses the only GPU when the machine has one. When it has several, the collector
 looks up the process listening on the metrics port and the GPUs that process and its child
-processes use (on Linux, when it runs as the same user as the server or as root), and
+processes use (on Linux, when it runs as the same user as the server), and
 prints what it found when it starts. If it cannot tell, token metering stops at start
 with a message asking for `gpus=`, so that the energy of every GPU on the machine is
 never charged to one server.
@@ -260,8 +260,10 @@ The collector runs in one of four modes, which you choose with the `AAREKA_SOURC
 environment variable. In every mode it only reads. It only makes outgoing connections to
 the processor, never opens a port on your machines, and never writes to or sends commands
 to your systems. The bare metal mode (`local`) is stable. The `vcenter`, `kubernetes` and
-`fleet` modes are in **beta**: the code is complete and has been tested against sample
-data, and it is checked against your real environment the first time it connects.
+`fleet` modes are in **beta**: they are written to the published interfaces of vCenter,
+Kubernetes and Prometheus, but they have only been run against made-up responses, never
+against a real vCenter or cluster. Expect problems the first time one connects to yours,
+and please report them (see "Reporting a bug").
 
 | `AAREKA_SOURCE` | Install it on | Access it needs | GPU waste | Status |
 |---|---|---|---|---|
@@ -277,8 +279,12 @@ a first test. The collector reads that machine directly, so it needs:
 
 - the **NVIDIA driver**, so that `nvidia-smi` works. This gives measured GPU power, GPU
   utilisation and memory, and which process is using each GPU;
-- optionally, permission to read the CPU energy counter (root on Linux), for measured CPU
-  power;
+- nothing more for CPU power, with one limit. On Linux, the CPU's energy counter (RAPL)
+  can usually be read only by root, and the collector does not need root and should not
+  run as root. Without the counter, CPU power is not measured: it is estimated from CPU
+  use and labelled as an estimate if the `psutil` package is installed, and left out
+  otherwise. A whole-machine reading from the management controller (next point) includes
+  the CPUs, so with one the counter is not needed;
 - optionally, read access to the server's management controller (BMC, iDRAC or iLO),
   for an exact total for the whole machine. For Redfish, set `AAREKA_BMC` to its address
   and `AAREKA_BMC_USER` and `AAREKA_BMC_PASSWORD` to an account that can only read. For
@@ -540,7 +546,7 @@ NVIDIA GPUs, and energy per token needs a language model inference server.
 | **Rendering, visual effects, simulation and video transcoding** | Power by team and GPU waste, which matters wherever GPUs sit allocated between jobs. |
 | **Private clouds on VMware** | Each host's measured power split across its virtual machines and departments, for chargeback, showback and carbon reporting. This works for servers without GPUs too. (Beta) |
 | **Kubernetes platforms** | Each node's measured power split across its pods and namespaces, for any kind of workload. (Beta) |
-| **Enterprise servers on bare metal** | Power, cost and carbon for databases, business applications and other services. CPU power is measured on Linux; on Windows it is estimated. A management controller (BMC or IPMI) gives an exact total for each machine. |
+| **Enterprise servers on bare metal** | Power, cost and carbon for databases, business applications and other services. CPU power is measured on Linux where the CPU energy counter can be read, and estimated otherwise. A management controller (BMC or IPMI) gives an exact total for each machine. |
 
 **Where Aareka fits less well:**
 
@@ -585,10 +591,11 @@ from RunPod, an NVIDIA H100 SXM and an NVIDIA RTX 4090, each in a single pod. On
 every feature worked: power attribution, energy per token, GPU waste monitoring and the
 dashboard. GPU waste monitoring has also been checked against simulated readings for the
 states that could not be produced on demand. Aareka has not yet run on a production
-cluster. The integrations
-for live clusters and management controllers are written against the standard interfaces
-(Redfish, DCGM, vSphere and Kubernetes) and tested against simulated systems; they have not
-yet run in a production environment. **We are looking for a design partner for the first
+cluster. The `vcenter`, `kubernetes` and `fleet` modes and the whole-server readings from
+management controllers (Redfish and IPMI) are written to the published interfaces of those
+systems, but they have only been run against made-up responses, never against a real
+vCenter, Kubernetes cluster or management controller. Rack power from a PDU or DCIM system is
+planned and not implemented. **We are looking for a design partner for the first
 live deployment.** Treat Aareka as a working foundation, not a finished product.
 
 ---

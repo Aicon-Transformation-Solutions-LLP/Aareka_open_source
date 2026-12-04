@@ -2,39 +2,53 @@
 """
 IMP  .  SERVER POWER SOURCE
 
-Reads a server's power from whatever telemetry the site exposes. Two source
-types, each a FALLBACK LADDER (try most-granular first, stop at first answer,
-report the tier):
+Reads a server's power from whatever telemetry the site exposes. Three
+FALLBACK LADDERS (try most-granular first, stop at the first answer, report
+the tier):
 
   GPU power
     1 dcgm_exporter  Prometheus scrape of dcgm-exporter    per-GPU  MEASURED
     2 dcgm_api       dcgmi / nv-hostengine                 per-GPU  MEASURED
     3 nvml           nvidia-smi / NVML on the node         per-GPU  MEASURED
-    4 redfish        BMC node total (no GPU granularity)    node     MEASURED
-    5 pdu            PDU / DCIM rack power                   rack     MEASURED*
 
-  CPU / node power (also the non-GPU part of a GPU box, and CPU-only servers)
+  CPU power (the non-GPU part of a GPU box, and CPU-only servers)
     1 node_exporter  Prometheus scrape of node-exporter RAPL MEASURED
     2 rapl           /sys/class/powercap on the node (Linux) MEASURED
-    3 redfish        BMC node total (GPU + CPU boxes alike)  MEASURED
-    4 ipmi           ipmitool dcmi power reading             MEASURED
-    5 pdu            PDU / DCIM rack power                    MEASURED*
-    6 model          psutil CPU-util estimate                MODELED (last resort)
+    3 model          psutil CPU-util estimate                MODELED (last resort,
+                     skipped when the whole server is measured)
 
-Redfish is the shared backbone: one BMC call gives node-total wattage for any
-server. read_server_power() runs both ladders and resolves double-counting.
-READ-ONLY throughout - no rung ever writes.
+  Whole server, from its management controller (BMC), when one is configured
+    1 redfish        GET /redfish/v1/Chassis/{id}/Power      MEASURED
+                     (or .../EnvironmentMetrics), user and password from
+                     AAREKA_BMC_USER / AAREKA_BMC_PASSWORD
+    2 ipmi           ipmitool dcmi power reading             MEASURED
+                     ("local" for this machine's own BMC, or a BMC address
+                     with AAREKA_IPMI_USER / AAREKA_IPMI_PASSWORD)
+
+A whole-server reading covers everything in the box, so when there is one it
+is the total and the GPU and CPU readings are kept as detail.
+read_server_power() runs the ladders and resolves double-counting.
+
+Rack power from a PDU or DCIM system is planned and not implemented: a
+--pdu / AAREKA_PDU setting is accepted and ignored with a note.
+
+READ-ONLY throughout: Redfish is read with GET only, IPMI with a reading
+command only. Nothing on the server or its BMC is changed.
 """
 
 from __future__ import annotations
 
 import glob
+import json
 import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
+import sys
 import time
+import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -202,35 +216,6 @@ class GpuNvmlRung(Rung):
         return readings
 
 
-class GpuRedfishRung(Rung):
-    """BMC node total via Redfish - no GPU granularity. Stub (needs BMC creds)."""
-    tier = "redfish"
-
-    def __init__(self, bmc: Optional[str] = None):
-        self.bmc = bmc
-
-    def available(self) -> bool:
-        return self.bmc is not None
-
-    def read(self) -> list[PowerReading]:
-        # real: GET https://{bmc}/redfish/v1/Chassis/{id}/Power -> PowerConsumedWatts
-        return []
-
-
-class GpuPduRung(Rung):
-    """Rack power from PDU/DCIM. Coarse. Stub."""
-    tier = "pdu"
-
-    def __init__(self, pdu: Optional[str] = None):
-        self.pdu = pdu
-
-    def available(self) -> bool:
-        return self.pdu is not None
-
-    def read(self) -> list[PowerReading]:
-        return []
-
-
 def _try_rung(rung):
     """Run one rung defensively: any exception -> treat as no answer, fall through."""
     try:
@@ -244,8 +229,9 @@ def _try_rung(rung):
 
 def read_gpu_power(prom_url=None, bmc=None, pdu=None
                    ) -> tuple[list[PowerReading], str]:
-    for rung in (GpuDcgmExporterRung(prom_url), GpuDcgmApiRung(),
-                 GpuNvmlRung(), GpuRedfishRung(bmc), GpuPduRung(pdu)):
+    """Per-GPU power. bmc and pdu are accepted for older callers and unused:
+    the BMC is read by read_node_total(), and PDUs are planned."""
+    for rung in (GpuDcgmExporterRung(prom_url), GpuDcgmApiRung(), GpuNvmlRung()):
         rs = _try_rung(rung)
         if rs:
             return rs, rung.tier
@@ -341,56 +327,138 @@ class CpuRaplRung(Rung):
         return out
 
 
-class CpuRedfishRung(Rung):
-    """BMC node total via Redfish. Works for GPU and CPU servers. Stub."""
+def _truthy(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _positive(v) -> Optional[float]:
+    """A usable watts figure, or None. Zero counts as not available: a server
+    that is running draws power, and some BMCs report 0 for "not supported"."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if v > 0 and v == v and v != float("inf") else None
+
+
+class RedfishRung(Rung):
+    """Whole-server power from the BMC over Redfish. GET requests only.
+
+    Looks through /redfish/v1/Chassis (or only AAREKA_BMC_CHASSIS) for the
+    first chassis that reports power, from its Power resource
+    (PowerControl[].PowerConsumedWatts) or its EnvironmentMetrics resource
+    (PowerWatts.Reading). TLS is verified; AAREKA_BMC_CA names a CA file for a
+    BMC with an internal certificate, and AAREKA_BMC_INSECURE=1 turns the check
+    off (the password is then exposed to anyone who can intercept the link).
+    On a multi-node chassis the chassis reading covers every node in it."""
     tier = "redfish"
 
-    def __init__(self, bmc: Optional[str] = None):
-        self.bmc = bmc
+    def __init__(self, bmc: Optional[str] = None, user: Optional[str] = None,
+                 password: Optional[str] = None, chassis: Optional[str] = None,
+                 get=None):
+        self.bmc = (bmc or "").strip() or None
+        self.user = user if user is not None else os.environ.get("AAREKA_BMC_USER")
+        self.password = (password if password is not None
+                         else os.environ.get("AAREKA_BMC_PASSWORD"))
+        self.chassis = chassis or os.environ.get("AAREKA_BMC_CHASSIS")
+        self._get = get or self._http_get
 
     def available(self) -> bool:
         return self.bmc is not None
 
+    def _base(self) -> str:
+        b = self.bmc.rstrip("/")
+        return b if "://" in b else "https://" + b
+
+    def _http_get(self, path: str) -> dict:
+        headers = {"Accept": "application/json"}
+        if self.user:
+            import base64
+            cred = base64.b64encode(f"{self.user}:{self.password or ''}".encode()).decode()
+            headers["Authorization"] = "Basic " + cred
+        if _truthy("AAREKA_BMC_INSECURE"):
+            ctx = ssl._create_unverified_context()
+        else:
+            ctx = ssl.create_default_context(cafile=os.environ.get("AAREKA_BMC_CA") or None)
+        req = urllib.request.Request(self._base() + path, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+            return json.load(resp)
+
+    @staticmethod
+    def watts_from(doc: dict) -> Optional[float]:
+        """Watts from a Redfish Power or EnvironmentMetrics document."""
+        for pc in doc.get("PowerControl") or []:
+            w = _positive((pc or {}).get("PowerConsumedWatts"))
+            if w is not None:
+                return w
+        pw = doc.get("PowerWatts")
+        return _positive(pw.get("Reading")) if isinstance(pw, dict) else None
+
+    def _chassis_paths(self) -> list[str]:
+        if self.chassis:
+            return ["/redfish/v1/Chassis/" + self.chassis.strip("/")]
+        doc = self._get("/redfish/v1/Chassis")
+        return [m["@odata.id"] for m in doc.get("Members") or []
+                if isinstance(m, dict) and m.get("@odata.id")]
+
     def read(self) -> list[PowerReading]:
+        for path in self._chassis_paths():
+            try:
+                chassis = self._get(path)
+            except Exception:
+                continue
+            refs = [(chassis.get(k) or {}).get("@odata.id")
+                    for k in ("Power", "EnvironmentMetrics")]
+            refs = [r for r in refs if r] or [path.rstrip("/") + "/Power"]
+            for ref in refs:
+                try:
+                    w = self.watts_from(self._get(ref))
+                except Exception:
+                    w = None
+                if w is not None:
+                    return [PowerReading("node", "node", w, Method.MEASURED, 3.0, self.tier)]
         return []
 
 
-class CpuIpmiRung(Rung):
-    """ipmitool dcmi power reading (node total)."""
+class IpmiRung(Rung):
+    """Whole-server power with `ipmitool dcmi power reading`. host "local"
+    reads this machine's own BMC (needs root, /dev/ipmi0). Any other host is
+    read over the network with AAREKA_IPMI_USER, and the password is handed
+    over in the IPMI_PASSWORD environment variable (ipmitool -E), so it never
+    appears in the process list."""
     tier = "ipmi"
 
-    def __init__(self, host: Optional[str] = None):
-        self.host = host
+    def __init__(self, host: Optional[str] = None, user: Optional[str] = None,
+                 password: Optional[str] = None, run=subprocess.run):
+        self.host = (host or "").strip() or None
+        self.user = user if user is not None else os.environ.get("AAREKA_IPMI_USER")
+        self.password = (password if password is not None
+                         else os.environ.get("AAREKA_IPMI_PASSWORD")
+                         or os.environ.get("IPMI_PASSWORD"))
+        self.run = run
+
+    def _local(self) -> bool:
+        return self.host is not None and self.host.lower() in ("local", "localhost")
 
     def available(self) -> bool:
-        return self.host is not None and shutil.which("ipmitool") is not None
+        if self.host is None or shutil.which("ipmitool") is None:
+            return False
+        return self._local() or bool(self.user)
+
+    def command(self) -> tuple[list[str], Optional[dict]]:
+        if self._local():
+            return ["ipmitool", "dcmi", "power", "reading"], None
+        env = dict(os.environ, IPMI_PASSWORD=self.password or "")
+        return (["ipmitool", "-I", "lanplus", "-H", self.host, "-U", self.user, "-E",
+                 "dcmi", "power", "reading"], env)
 
     def read(self) -> list[PowerReading]:
+        cmd, env = self.command()
         try:
-            out = subprocess.run(
-                ["ipmitool", "-H", self.host, "dcmi", "power", "reading"],
-                capture_output=True, text=True, timeout=8)
-            m = re.search(r"Instantaneous power reading:\s*([\d.]+)", out.stdout)
-            if m:
-                return [PowerReading(f"node@{self.host}", "node",
-                        float(m.group(1)), Method.MEASURED, 3.0, self.tier)]
+            out = self.run(cmd, capture_output=True, text=True, timeout=8, env=env)
         except (subprocess.SubprocessError, OSError):
-            pass
-        return []
-
-
-class CpuPduRung(Rung):
-    """PDU/DCIM rack power. Coarse. Stub."""
-    tier = "pdu"
-
-    def __init__(self, pdu: Optional[str] = None):
-        self.pdu = pdu
-
-    def available(self) -> bool:
-        return self.pdu is not None
-
-    def read(self) -> list[PowerReading]:
-        return []
+            return []
+        m = re.search(r"Instantaneous power reading:\s*([\d.]+)", out.stdout or "")
+        w = _positive(float(m.group(1))) if m else None
+        return [PowerReading("node", "node", w, Method.MEASURED, 3.0, self.tier)] if w else []
 
 
 class CpuModelRung(Rung):
@@ -427,15 +495,39 @@ class CpuModelRung(Rung):
         return [PowerReading(eid, "cpu", watts, Method.MODELED, err, self.tier)]
 
 
-def read_cpu_node_power(prom_url=None, bmc=None, ipmi=None, pdu=None
-                        ) -> tuple[list[PowerReading], str]:
-    for rung in (CpuNodeExporterRung(prom_url), CpuRaplRung(),
-                 CpuRedfishRung(bmc), CpuIpmiRung(ipmi), CpuPduRung(pdu),
-                 CpuModelRung()):
+def read_cpu_node_power(prom_url=None, bmc=None, ipmi=None, pdu=None,
+                        allow_model: bool = True) -> tuple[list[PowerReading], str]:
+    """CPU power. bmc, ipmi and pdu are accepted for older callers and unused:
+    the whole server is read by read_node_total(). allow_model=False skips the
+    modeled last resort, for when the whole server is already measured."""
+    rungs = [CpuNodeExporterRung(prom_url), CpuRaplRung()]
+    if allow_model:
+        rungs.append(CpuModelRung())
+    for rung in rungs:
         rs = _try_rung(rung)
         if rs:
             return rs, rung.tier
     return [], "none"
+
+
+def read_node_total(bmc=None, ipmi=None) -> tuple[list[PowerReading], str]:
+    """The whole server from its BMC: Redfish first, then IPMI."""
+    for rung in (RedfishRung(bmc), IpmiRung(ipmi)):
+        rs = _try_rung(rung)
+        if rs:
+            return rs, rung.tier
+    return [], "none"
+
+
+_PDU_NOTED = False
+
+
+def _note_pdu(pdu) -> None:
+    global _PDU_NOTED
+    if pdu and not _PDU_NOTED:
+        _PDU_NOTED = True
+        print("  note: PDU / DCIM rack power is planned and not implemented yet; "
+              "the PDU setting is ignored", file=sys.stderr)
 
 
 # ========================================================== unified reader
@@ -445,6 +537,7 @@ class ServerPower:
     gpu_tier: str
     cpu_tier: str
     note: str = ""
+    node_tier: str = "none"        # redfish | ipmi | none: where the whole-server reading came from
 
     @property
     def _by_coverage(self):
@@ -466,7 +559,7 @@ class ServerPower:
         Choose exactly ONE basis for the server total, by coverage:
           1. a node_total (BMC/IPMI) is the whole box -> use it alone,
              components become non-summable detail. If several node_totals
-             exist (e.g. GpuRedfish + CpuRedfish return the same box), keep ONE.
+             exist (e.g. Redfish and IPMI both answer for the same box), keep ONE.
           2. else sum the components (gpu_component + cpu_component).
         rack_total and detail are never summed.
         """
@@ -555,10 +648,13 @@ def read_server_power(prom_url=None, bmc=None, ipmi=None, pdu=None
       * else the components (gpu + cpu) are summed.
       * a rack_total (PDU) is NEVER summed into a server total.
     """
-    gpu, gtier = read_gpu_power(prom_url, bmc, pdu)
-    cpu, ctier = read_cpu_node_power(prom_url, bmc, ipmi, pdu)
+    _note_pdu(pdu)
+    node, ntier = read_node_total(bmc, ipmi)
+    gpu, gtier = read_gpu_power(prom_url)
+    # with the whole server measured, a modeled CPU guess adds nothing
+    cpu, ctier = read_cpu_node_power(prom_url, allow_model=not node)
 
-    readings = list(gpu) + list(cpu)
+    readings = list(gpu) + list(cpu) + list(node)
 
     # If a per-server node_total is present, relabel gpu_component readings as
     # detail so the display makes the subset-relationship obvious. (Summation
@@ -577,7 +673,7 @@ def read_server_power(prom_url=None, bmc=None, ipmi=None, pdu=None
         readings = relabelled
         note = "node-total is the truth; component lines shown as detail, not summed"
 
-    return ServerPower(readings, gtier, ctier, note)
+    return ServerPower(readings, gtier, ctier, note, ntier)
 
 
 # ========================================================== cli
@@ -586,9 +682,11 @@ if __name__ == "__main__":
     import json as _json
     ap = argparse.ArgumentParser()
     ap.add_argument("--prom", help="Prometheus URL (dcgm-exporter / node-exporter)")
-    ap.add_argument("--bmc", help="BMC host (Redfish node total)")
-    ap.add_argument("--ipmi", help="IPMI host (dcmi power reading)")
-    ap.add_argument("--pdu", help="PDU/DCIM host (rack power)")
+    ap.add_argument("--bmc", help="BMC address for Redfish (user and password from "
+                                  "AAREKA_BMC_USER / AAREKA_BMC_PASSWORD)")
+    ap.add_argument("--ipmi", help='"local", or a BMC address for IPMI (user and password '
+                                   "from AAREKA_IPMI_USER / AAREKA_IPMI_PASSWORD)")
+    ap.add_argument("--pdu", help="planned, not implemented yet (ignored)")
     ap.add_argument("--json", action="store_true",
                     help="emit one JSON line (consumed by the fleet SSH transport)")
     a = ap.parse_args()
@@ -604,12 +702,14 @@ if __name__ == "__main__":
             "measured_fraction": round(sp.measured_fraction, 4),
             "gpu_tier": sp.gpu_tier,
             "cpu_tier": sp.cpu_tier,
+            "node_tier": sp.node_tier,
             "has_node_total": sp.has_node_total,
             "low_confidence": sp.low_confidence,
         }))
         raise SystemExit(0)
 
-    print(f"\n  SERVER POWER   gpu tier: {sp.gpu_tier}   cpu/node tier: {sp.cpu_tier}\n")
+    print(f"\n  SERVER POWER   gpu tier: {sp.gpu_tier}   cpu tier: {sp.cpu_tier}   "
+          f"whole server: {sp.node_tier}\n")
     if not sp.readings:
         print("  no telemetry on any rung.\n")
     else:

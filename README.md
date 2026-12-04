@@ -279,8 +279,13 @@ a first test. The collector reads that machine directly, so it needs:
   utilisation and memory, and which process is using each GPU;
 - optionally, permission to read the CPU energy counter (root on Linux), for measured CPU
   power;
-- optionally, read access to the server's management controller (BMC, iDRAC or iLO,
-  through Redfish or IPMI), for an exact total for the whole machine;
+- optionally, read access to the server's management controller (BMC, iDRAC or iLO),
+  for an exact total for the whole machine. For Redfish, set `AAREKA_BMC` to its address
+  and `AAREKA_BMC_USER` and `AAREKA_BMC_PASSWORD` to an account that can only read. For
+  IPMI, set `AAREKA_IPMI` to `local` (this machine's own controller) or to its address,
+  with `AAREKA_IPMI_USER` and `AAREKA_IPMI_PASSWORD`. Details are in
+  [Overall_prerequisites.md](Overall_prerequisites.md), section 6. Rack power from a PDU
+  or DCIM system is planned and not implemented;
 - **outgoing HTTPS (port 443)** to the processor. Nothing needs to be opened for incoming
   connections.
 

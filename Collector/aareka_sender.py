@@ -53,7 +53,13 @@ Config (environment variables, or the matching --flags):
     AAREKA_METRICS_URL  inference server /metrics to meter energy per token from,
                         "<url>[|model=<label>][|gpus=<i,j>]", several joined by ";"
     AAREKA_TOKEN_POLL   seconds between token-counter reads (default 5)
-    AAREKA_PROM_URL / AAREKA_BMC / AAREKA_IPMI / AAREKA_PDU          (telemetry endpoints)
+    AAREKA_PROM_URL     Prometheus base URL (dcgm-exporter / node-exporter)
+    AAREKA_BMC          BMC address for the whole-server reading over Redfish, with
+                        AAREKA_BMC_USER / AAREKA_BMC_PASSWORD (read-only account);
+                        AAREKA_BMC_CA, AAREKA_BMC_INSECURE, AAREKA_BMC_CHASSIS
+    AAREKA_IPMI         "local", or a BMC address with AAREKA_IPMI_USER /
+                        AAREKA_IPMI_PASSWORD (ipmitool dcmi power reading)
+    AAREKA_PDU          planned, not implemented yet (ignored)
   vCenter mode (AAREKA_SOURCE=vcenter):
     AAREKA_VCENTER            vCenter host/IP                         (required)
     AAREKA_VCENTER_USER       read-only user                         (required)

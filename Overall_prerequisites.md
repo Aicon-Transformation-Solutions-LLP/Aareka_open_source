@@ -107,7 +107,36 @@ from the wall — including fans, disks, and power-supply loss. It goes by names
 **BMC, iDRAC, iLO, Redfish, or IPMI**.
 
 - Give the Collector **read-only access** to it (its network address and a read-only
-  login) and you get the exact whole-machine number.
+  login) and you get the exact whole-machine number. The Collector only reads from it.
+
+**Redfish** (most servers from 2016 on, including Dell iDRAC, HPE iLO and Supermicro):
+```bash
+export AAREKA_BMC="bmc-gpu-node-01.example.internal"   # or https://<address>
+export AAREKA_BMC_USER="aareka-reader"                  # an account that can only read
+export AAREKA_BMC_PASSWORD="<password>"
+```
+The Collector asks the controller for `/redfish/v1/Chassis` and reads the power of the
+first chassis that reports one, from its `Power` or `EnvironmentMetrics` resource. It
+sends GET requests only. `AAREKA_BMC_CHASSIS` picks a chassis by its id if the first one
+is not the server. The connection uses HTTPS and checks the controller's certificate:
+`AAREKA_BMC_CA` names the file of your internal certificate authority, and
+`AAREKA_BMC_INSECURE=1` turns the check off, which exposes the password to anyone who
+can intercept the connection. On a chassis that holds several servers, the chassis
+reading covers all of them.
+
+**IPMI**, for controllers without Redfish:
+```bash
+export AAREKA_IPMI="local"       # this machine's own controller; needs root and /dev/ipmi0
+# or, over the network:
+export AAREKA_IPMI="bmc-gpu-node-01.example.internal"
+export AAREKA_IPMI_USER="aareka-reader"
+export AAREKA_IPMI_PASSWORD="<password>"
+```
+This needs the `ipmitool` program. The Collector runs `ipmitool dcmi power reading` and
+passes the password through the environment, so it does not appear in the process list.
+
+A reading of 0 W is treated as not available. Rack power from a PDU or DCIM system is
+planned and not implemented yet; `AAREKA_PDU` is accepted and ignored.
 - Without it, the Collector still works — it just says *"the parts I could measure
   add up to at least X watts; the rest is estimated,"* instead of inventing the
   missing piece.

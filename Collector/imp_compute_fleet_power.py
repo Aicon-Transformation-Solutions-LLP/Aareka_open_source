@@ -6,8 +6,8 @@ Reaches EVERY node in the DC and rolls readings up node -> rack -> DC, carrying
 attribution confidence at each level.
 
 The per-node reading is delegated to imp_server_power_source.read_server_power()
-- the fallback-ladder reader (dcgm_exporter -> dcgm_api -> nvml -> redfish -> pdu,
-and the CPU/node equivalent). This file's job is only:
+- the fallback-ladder reader (dcgm_exporter -> dcgm_api -> nvml for the GPUs,
+the CPU equivalent, and Redfish -> IPMI for the whole server). This file's job is only:
     * reach the node (local, ssh, or a remote endpoint),
     * run the server source there,
     * roll the results up with coverage + confidence.
@@ -44,7 +44,7 @@ class NodeSpec:
     prom_url: Optional[str] = None    # dcgm-exporter / node-exporter
     bmc: Optional[str] = None         # Redfish node total
     ipmi: Optional[str] = None        # ipmitool dcmi
-    pdu: Optional[str] = None         # PDU / DCIM rack
+    pdu: Optional[str] = None         # PDU / DCIM rack: planned, ignored for now
     gpu_count: int = 0                # sim hint only
 
 

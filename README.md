@@ -106,6 +106,9 @@ The processor listens on this machine only (127.0.0.1, port 8080) unless you say
 otherwise. If collectors on other machines need to send to it, start it with
 `HOST=0.0.0.0 python ingest_api.py`, or better, keep it on 127.0.0.1 behind an HTTPS
 reverse proxy as described in "Sending over the network" below. `PORT` changes the port.
+The processor refuses a batch larger than 8 MB (`AAREKA_MAX_BODY_BYTES` changes this), as
+well as one with implausibly long lists or text fields; a real server's batch is far
+smaller.
 
 **2. Open the dashboard.** Open the link the processor printed, which looks like
 `http://127.0.0.1:8080/#admin=adm_...`. The browser remembers the admin token, so after

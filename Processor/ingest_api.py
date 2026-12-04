@@ -82,7 +82,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # The real engine (already in this folder) - the brains, unchanged.
 import imp_power_split as psplit
@@ -781,7 +781,22 @@ def new_org_id(org_name: str) -> str:
 
 
 # ------------------------------------------------------------ request models
-class Reading(BaseModel):
+# Limits on what one batch may carry. They sit far above what a real server
+# sends, and keep a broken or hostile client from filling memory or the disk.
+MAX_BODY_BYTES = int(os.environ.get("AAREKA_MAX_BODY_BYTES", str(8 * 1024 * 1024)))
+MAX_STR = 1024        # any one text field: names, ids, labels, URLs
+MAX_GPUS = 256        # GPUs (or MIG instances) in one batch
+MAX_ROWS = 10000      # readings, CPU readings or workloads in one batch
+MAX_SHARERS = 1024    # workloads sharing one GPU
+MAX_ENDPOINTS = 256   # inference endpoints in one window, and models per endpoint
+
+
+class _Bounded(BaseModel):
+    """Every text field of an incoming batch is capped at MAX_STR characters."""
+    model_config = ConfigDict(str_max_length=MAX_STR)
+
+
+class Reading(_Bounded):
     entity_id: str
     scope: str
     watts: float
@@ -804,16 +819,16 @@ class Reading(BaseModel):
         return v
 
 
-class GpuIn(BaseModel):
+class GpuIn(_Bounded):
     gpu_id: str
     watts: float
     method: str = "measured"
     mode: str = "passthrough"
     owner: Optional[str] = None                # passthrough: the owning workload id
-    shares: dict[str, float] = Field(default_factory=dict)  # vgpu/mig: workload -> share (simple)
+    shares: dict[str, float] = Field(default_factory=dict, max_length=MAX_SHARERS)  # vgpu/mig: workload -> share (simple)
     # vgpu/mig (rich): workload -> {"alloc": slice share, "util": 0..100}. Used by
     # gpu_vm_power's baseline(alloc)+dynamic(util) split. Preferred over `shares`.
-    vgpu_vms: dict[str, dict] = Field(default_factory=dict)
+    vgpu_vms: dict[str, dict] = Field(default_factory=dict, max_length=MAX_SHARERS)
     # Card-level detail for GPU waste (collector 0.6.0+). All optional: an older
     # collector leaves them out, and that GPU's state is then "unknown".
     util_pct: Optional[float] = None
@@ -854,43 +869,49 @@ class GpuIn(BaseModel):
         return v
 
 
-class WorkloadIn(BaseModel):
+class WorkloadIn(_Bounded):
     id: str
     kind: Optional[str] = None
     cpu_share: float = 0.0
     mem_mb: float = 0.0
-    gpu_ids: list[str] = Field(default_factory=list)
+    gpu_ids: list[str] = Field(default_factory=list, max_length=MAX_GPUS)
     department: Optional[str] = None           # (C) the ownership tag; None -> unmapped
 
 
-class ModelTokensIn(BaseModel):
+class ModelTokensIn(_Bounded):
     model: str
     prompt_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     department: Optional[str] = None
 
 
-class EndpointIn(BaseModel):
+class EndpointIn(_Bounded):
     url: Optional[str] = None
     server: Optional[str] = None
-    gpu_ids: list[str] = Field(default_factory=list)
+    gpu_ids: list[str] = Field(default_factory=list, max_length=MAX_GPUS)
     busy_s: float = Field(default=0.0, ge=0)
     busy_gpu_energy_j: float = Field(default=0.0, ge=0)
     counter_reset: bool = False
     error: Optional[str] = None
-    models: list[ModelTokensIn] = Field(default_factory=list)
+    models: list[ModelTokensIn] = Field(default_factory=list, max_length=MAX_ENDPOINTS)
+
+    @field_validator("error", mode="before")
+    @classmethod
+    def _short_error(cls, v):
+        # an error message is kept for display; a long one is cut, not refused
+        return v[:MAX_STR] if isinstance(v, str) else v
 
 
-class InferenceIn(BaseModel):
+class InferenceIn(_Bounded):
     """(D) inference - raw joules + token deltas for one collector send window."""
     window_start: Optional[str] = None
     window_end: Optional[str] = None
     window_s: float = Field(gt=0)
     sample_interval_ms: Optional[int] = None
-    gpu_energy_j: dict[str, float] = Field(default_factory=dict)
+    gpu_energy_j: dict[str, float] = Field(default_factory=dict, max_length=MAX_GPUS)
     cpu_energy_j: Optional[float] = None
-    not_measured: list[str] = Field(default_factory=list)
-    endpoints: list[EndpointIn] = Field(default_factory=list)
+    not_measured: list[str] = Field(default_factory=list, max_length=MAX_GPUS)
+    endpoints: list[EndpointIn] = Field(default_factory=list, max_length=MAX_ENDPOINTS)
 
     @field_validator("gpu_energy_j")
     @classmethod
@@ -901,7 +922,7 @@ class InferenceIn(BaseModel):
         return v
 
 
-class EstTotalIn(BaseModel):
+class EstTotalIn(_Bounded):
     """No BMC on this server: the parts measured, and the likely range for the
     whole machine once fans, storage and power supply loss are included."""
     parts_w: float
@@ -909,16 +930,16 @@ class EstTotalIn(BaseModel):
     high_w: float
 
 
-class IngestBatch(BaseModel):
-    host: str
+class IngestBatch(_Bounded):
+    host: str = Field(min_length=1, max_length=253)
     captured_at: Optional[str] = None
     collector_version: Optional[str] = None
     node_total_w: Optional[float] = None
     node_total_method: str = "measured"
-    gpus: list[GpuIn] = Field(default_factory=list)
-    cpu_readings: list[Reading] = Field(default_factory=list)
-    workloads: list[WorkloadIn] = Field(default_factory=list)
-    readings: list[Reading] = Field(default_factory=list)   # legacy flat form
+    gpus: list[GpuIn] = Field(default_factory=list, max_length=MAX_GPUS)
+    cpu_readings: list[Reading] = Field(default_factory=list, max_length=MAX_ROWS)
+    workloads: list[WorkloadIn] = Field(default_factory=list, max_length=MAX_ROWS)
+    readings: list[Reading] = Field(default_factory=list, max_length=MAX_ROWS)  # legacy flat form
     inference: Optional[InferenceIn] = None
     # Collector 0.7.0+: the mode it collected in. Older collectors leave it out.
     source: Optional[str] = None
@@ -944,12 +965,12 @@ class IngestBatch(BaseModel):
         return v if v in ("local", "vcenter", "kubernetes", "fleet") else None
 
 
-class LoginIn(BaseModel):
+class LoginIn(_Bounded):
     email: str
     password: str
 
 
-class SignupIn(BaseModel):
+class SignupIn(_Bounded):
     email: str
     password: str
     # No org_key -> CREATE a new org (self-serve); a key -> JOIN that existing org.
@@ -1259,10 +1280,10 @@ def rates_in_use(rates: dict, models: dict) -> dict:
 
 
 # ------------------------------------------------------------ settings
-class SettingsIn(BaseModel):
+class SettingsIn(_Bounded):
     """The whole settings record the account wants. A value left out (or null)
     is not set: a threshold then uses its default, a rate gives no money figure."""
-    settings: dict = Field(default_factory=dict)
+    settings: dict = Field(default_factory=dict, max_length=MAX_SHARERS)
     # A threshold change rewrites past figures, so it is refused until the
     # person has seen the warning and confirmed.
     confirm_recalculation: bool = False
@@ -1403,6 +1424,65 @@ app = FastAPI(
                 "and serves - all scoped per org.",
 )
 
+
+class BodyLimit:
+    """Refuse a request body larger than MAX_BODY_BYTES with 413, before it is
+    read into memory: by its Content-Length when it gives one, and by counting
+    the bytes as they arrive when it does not."""
+
+    class _TooLarge(Exception):
+        pass
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def _refuse(self, send):
+        body = json.dumps({"detail": f"request body is larger than {self.limit} bytes"}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    if int(value) > self.limit:
+                        return await self._refuse(send)
+                except ValueError:
+                    pass
+        seen, too_large, refused = 0, False, False
+
+        async def counted():
+            nonlocal seen, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.limit:
+                    too_large = True
+                    raise BodyLimit._TooLarge()
+            return message
+
+        async def guarded(message):
+            # FastAPI turns an error while reading the body into its own 400;
+            # once the body is known to be too large, answer 413 instead
+            nonlocal refused
+            if not too_large:
+                return await send(message)
+            if not refused:
+                refused = True
+                await self._refuse(send)
+
+        try:
+            await self.app(scope, counted, guarded)
+        except BodyLimit._TooLarge:
+            if not refused:
+                await self._refuse(send)
+
+
+app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
 
 _HERE = Path(__file__).parent
 _DASHBOARD = _HERE / "dashboard.html"                 # single site: no login

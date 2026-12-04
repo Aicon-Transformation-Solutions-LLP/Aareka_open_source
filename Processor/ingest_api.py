@@ -57,8 +57,8 @@ Storage
 
 Run
     pip install fastapi "uvicorn[standard]"
-    export AAREKA_API_KEYS='{"key-for-customer-a":"org_a"}'
-    uvicorn ingest_api:app --host 0.0.0.0 --port 8080
+    python ingest_api.py                 # listens on 127.0.0.1:8080 only
+    HOST=0.0.0.0 python ingest_api.py    # other machines too: put HTTPS in front
 """
 
 from __future__ import annotations
@@ -1454,7 +1454,10 @@ def org_info(org_id: str = Depends(require_org_any)) -> dict:
 
 if __name__ == "__main__":
     import uvicorn
+    # Loopback by default: nothing outside this machine can reach the processor
+    # until HOST says so (for example HOST=0.0.0.0 behind an HTTPS proxy).
+    host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
     port = int(os.environ.get("PORT", "8080"))
-    log.info("starting Aareka processor on :%d (%s)", port,
+    log.info("starting Aareka processor on %s:%d (%s)", host, port,
              "accounts" if ACCOUNTS else "single site")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host=host, port=port)

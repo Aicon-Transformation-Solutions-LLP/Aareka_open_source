@@ -76,16 +76,18 @@ out the figures and serves the dashboard.
 git clone https://github.com/Aicon-Transformation-Solutions-LLP/Aareka_open_source.git
 cd Aareka_open_source/Processor
 pip install fastapi "uvicorn[standard]"
-uvicorn ingest_api:app --host 127.0.0.1 --port 8080
+python ingest_api.py
 ```
 When the processor starts, it prints a **collector key**. Copy it for step 3. The data is
 kept in a local SQLite file called `aareka_ingest.db`.
 
 All settings are optional. `AAREKA_DB_PATH` keeps the database somewhere else,
 `AAREKA_COLLECTOR_KEY` lets you choose your own collector key, and `AAREKA_ACCOUNTS=1`
-turns on accounts with logins, so that several organisations can share one processor. If
-collectors on other machines need to send to it, start it with `--host 0.0.0.0` and put it
-behind HTTPS, for example with a reverse proxy or load balancer.
+turns on accounts with logins, so that several organisations can share one processor.
+The processor listens on this machine only (127.0.0.1, port 8080) unless you say
+otherwise. If collectors on other machines need to send to it, start it with
+`HOST=0.0.0.0 python ingest_api.py` and put it behind HTTPS, for example with a reverse
+proxy or load balancer. `PORT` changes the port.
 
 **2. Open the dashboard.** Go to http://localhost:8080. There is no sign up or login: the
 dashboard shows your data straight away and fills in as soon as a collector sends

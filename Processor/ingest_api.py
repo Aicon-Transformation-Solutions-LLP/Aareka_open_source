@@ -305,6 +305,15 @@ class Storage:
         have = {r[1] for r in self.conn.execute("PRAGMA table_info(org_keys)")}
         if "host" not in have:
             self.conn.execute("ALTER TABLE org_keys ADD COLUMN host TEXT")
+        # Collector keys are stored only as hashes. Keys written in plain text
+        # by earlier versions are hashed in place; the collectors keep working.
+        plain = self.conn.execute(
+            "SELECT api_key FROM org_keys WHERE api_key NOT LIKE 'sha256:%'").fetchall()
+        for (k,) in plain:
+            self.conn.execute("UPDATE org_keys SET api_key=? WHERE api_key=?",
+                              (hash_secret(k), k))
+        if plain:
+            log.info("stored %d collector key(s) as hashes", len(plain))
         # Single site: the admin token, stored only as a hash.
         self.conn.execute("""
             CREATE TABLE IF NOT EXISTS site_secrets(
@@ -359,12 +368,14 @@ class Storage:
     def create_org_key(self, api_key, org_id, org_name, host=None) -> None:
         self.conn.execute(
             "INSERT INTO org_keys(api_key,org_id,org_name,created_at,host) VALUES(?,?,?,?,?)",
-            (api_key, org_id, org_name, datetime.now(timezone.utc).isoformat(), host))
+            (hash_secret(api_key), org_id, org_name, datetime.now(timezone.utc).isoformat(),
+             host))
         self.conn.commit()
 
     def host_for_key(self, api_key) -> Optional[str]:
         """The host name or pattern a key is bound to, or None for any host."""
-        cur = self.conn.execute("SELECT host FROM org_keys WHERE api_key=?", (api_key,))
+        cur = self.conn.execute("SELECT host FROM org_keys WHERE api_key=?",
+                                (hash_secret(api_key),))
         r = cur.fetchone()
         return r[0] if r else None
 
@@ -379,13 +390,8 @@ class Storage:
         return cur.rowcount
 
     def org_for_key(self, api_key) -> Optional[str]:
-        cur = self.conn.execute("SELECT org_id FROM org_keys WHERE api_key=?", (api_key,))
-        r = cur.fetchone()
-        return r[0] if r else None
-
-    def key_for_org(self, org_id) -> Optional[str]:
-        cur = self.conn.execute(
-            "SELECT api_key FROM org_keys WHERE org_id=? ORDER BY created_at LIMIT 1", (org_id,))
+        cur = self.conn.execute("SELECT org_id FROM org_keys WHERE api_key=?",
+                                (hash_secret(api_key),))
         r = cur.fetchone()
         return r[0] if r else None
 
@@ -1618,11 +1624,22 @@ def put_settings(body: SettingsIn, org_id: str = Depends(require_org_user)) -> d
 
 @app.get("/v1/org")
 def org_info(org_id: str = Depends(require_org_any)) -> dict:
-    """The org + its collector key. In single-site mode the key is never
-    returned: the dashboard has no login, so anyone could read it."""
-    if not ACCOUNTS:
-        return {"org": org_id, "mode": "single-site", "collector_key": None}
-    return {"org": org_id, "mode": "accounts", "collector_key": STORE.key_for_org(org_id)}
+    """The org. Collector keys are stored only as hashes, so they cannot be
+    read back: a key is shown once, when it is made."""
+    return {"org": org_id, "mode": "accounts" if ACCOUNTS else "single-site",
+            "collector_key": None}
+
+
+@app.post("/v1/org/keys")
+def org_new_key(org_id: str = Depends(require_org_user)) -> dict:
+    """Accounts mode: a signed-in person makes another collector key for their
+    organisation, for example after losing the one shown at sign-up. It is
+    returned this once; earlier keys keep working."""
+    _require_accounts()
+    key = "ak_" + secrets.token_hex(16)
+    STORE.create_org_key(key, org_id, None)
+    log.info("new collector key org=%s", org_id)
+    return {"org": org_id, "collector_key": key}
 
 
 if __name__ == "__main__":

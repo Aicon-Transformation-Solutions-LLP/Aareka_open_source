@@ -81,8 +81,9 @@ python ingest_api.py
 The first time the processor starts, it prints a **collector key** for step 3 and an
 **admin token** for the dashboard, as a link. Copy both: each is shown only this once
 and is not printed again on later starts. If the collector key is lost, run
-`python ingest_api.py new-key` for another one; keys made earlier keep working. The data
-is kept in a local SQLite file called `aareka_ingest.db`.
+`python ingest_api.py new-key` for another one; keys made earlier keep working. The
+processor stores keys and the admin token only as hashes, which is why it cannot show
+them again. The data is kept in a local SQLite file called `aareka_ingest.db`.
 
 The first key can be shared by every collector. On a larger site it is safer to give each
 machine its own key, so that a key copied from one server cannot send readings in the

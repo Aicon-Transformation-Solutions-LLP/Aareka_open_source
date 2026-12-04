@@ -104,8 +104,8 @@ All settings are optional. `AAREKA_DB_PATH` keeps the database somewhere else,
 turns on accounts with logins, so that several organisations can share one processor.
 The processor listens on this machine only (127.0.0.1, port 8080) unless you say
 otherwise. If collectors on other machines need to send to it, start it with
-`HOST=0.0.0.0 python ingest_api.py` and put it behind HTTPS, for example with a reverse
-proxy or load balancer. `PORT` changes the port.
+`HOST=0.0.0.0 python ingest_api.py`, or better, keep it on 127.0.0.1 behind an HTTPS
+reverse proxy as described in "Sending over the network" below. `PORT` changes the port.
 
 **2. Open the dashboard.** Open the link the processor printed, which looks like
 `http://127.0.0.1:8080/#admin=adm_...`. The browser remembers the admin token, so after
@@ -297,6 +297,47 @@ total power and labels each server with the business unit that owns it, using th
 your IT team provides (see below). The processor then attributes the power. It needs
 **read access over SSH** to each server (or to their Prometheus or BMC endpoints) and
 **outgoing HTTPS** to the processor.
+
+---
+
+## Sending over the network
+
+When the collector and the processor run on the same machine, nothing leaves it. When
+collectors on other machines send to the processor, the readings and the collector key
+cross your network, so they should travel over HTTPS. The processor itself speaks plain
+HTTP on 127.0.0.1; the usual arrangement is a reverse proxy on the same machine that
+accepts HTTPS and passes requests to it. The collector prints a warning on every start
+when `AAREKA_INGEST_URL` is plain `http://` to another machine.
+
+With [Caddy](https://caddyserver.com), which obtains and renews the certificate itself,
+the whole configuration (`/etc/caddy/Caddyfile`) is:
+```
+aareka.example.internal {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+With nginx, using a certificate you already have:
+```nginx
+server {
+    listen 443 ssl;
+    server_name aareka.example.internal;
+    ssl_certificate     /etc/ssl/certs/aareka.crt;
+    ssl_certificate_key /etc/ssl/private/aareka.key;
+    client_max_body_size 8m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+    }
+}
+```
+The processor keeps listening on 127.0.0.1, so only the proxy can reach it. The
+collectors then use `AAREKA_INGEST_URL="https://aareka.example.internal"`. If your
+certificate comes from an internal authority, add that authority to the trust store of
+each collector machine, or point `SSL_CERT_FILE` at it.
+
+Requests that pass through a proxy reach the processor from 127.0.0.1. If you set
+`AAREKA_OPEN_DASHBOARD=1`, the dashboard would then open without a token for anyone who
+can reach the proxy, so leave it unset on a processor behind a proxy.
 
 ---
 

@@ -84,6 +84,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -600,12 +601,30 @@ def run_once(cfg: dict, meter: "itm.InferenceMeter | None" = None) -> bool:
     return ok_any
 
 
+def cleartext_warning(url: str) -> str | None:
+    """The warning to show when readings and the collector key would cross the
+    network unencrypted: plain http:// to anything but this machine."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() != "http":
+        return None
+    host = (parts.hostname or "").lower()
+    if host in ("localhost", "::1") or host.startswith("127."):
+        return None
+    return ("\n  WARNING: AAREKA_INGEST_URL is plain http:// to another machine (" + host + ").\n"
+            "  The collector key and the readings will cross the network unencrypted,\n"
+            "  so anyone on the path can copy the key. Put the processor behind HTTPS\n"
+            "  (see 'Sending over the network' in the README) and use an https:// URL.\n")
+
+
 def load_cfg(args) -> dict:
     url = args.url or os.environ.get("AAREKA_INGEST_URL")
     key = args.key or os.environ.get("AAREKA_ORG_KEY")
     if not url or not key:
         sys.exit("error: set AAREKA_INGEST_URL and AAREKA_ORG_KEY "
                  "(or pass --url and --key)")
+    warning = cleartext_warning(url)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
     dept_map = {}
     raw = os.environ.get("AAREKA_DEPT_MAP")
     if raw:

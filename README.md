@@ -78,8 +78,9 @@ cd Aareka_open_source/Processor
 pip install fastapi "uvicorn[standard]"
 python ingest_api.py
 ```
-When the processor starts, it prints a **collector key**. Copy it for step 3. The data is
-kept in a local SQLite file called `aareka_ingest.db`.
+The first time the processor starts, it prints a **collector key** for step 3 and an
+**admin token** for the dashboard, as a link. Copy both: the admin token is shown only
+this once. The data is kept in a local SQLite file called `aareka_ingest.db`.
 
 All settings are optional. `AAREKA_DB_PATH` keeps the database somewhere else,
 `AAREKA_COLLECTOR_KEY` lets you choose your own collector key, and `AAREKA_ACCOUNTS=1`
@@ -89,10 +90,16 @@ otherwise. If collectors on other machines need to send to it, start it with
 `HOST=0.0.0.0 python ingest_api.py` and put it behind HTTPS, for example with a reverse
 proxy or load balancer. `PORT` changes the port.
 
-**2. Open the dashboard.** Go to http://localhost:8080. There is no sign up or login: the
-dashboard shows your data straight away and fills in as soon as a collector sends
-readings. Anyone who can reach this address can see the dashboard, so keep the processor
-on your internal network.
+**2. Open the dashboard.** Open the link the processor printed, which looks like
+`http://127.0.0.1:8080/#admin=adm_...`. The browser remembers the admin token, so after
+that http://127.0.0.1:8080 is enough. The dashboard fills in as soon as a collector sends
+readings.
+
+Reading the data needs the admin token or a collector key, and only the admin token can
+change rates and thresholds. If the admin token is lost, run
+`python ingest_api.py new-admin-token` on the processor machine; the old one stops
+working. If you prefer the dashboard open without a token, set `AAREKA_OPEN_DASHBOARD=1`:
+it then opens freely, but only in a browser on the processor machine itself.
 
 **3. Run the collector** in a second terminal:
 ```bash

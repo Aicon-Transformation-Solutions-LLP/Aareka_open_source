@@ -34,13 +34,13 @@ Endpoints
     GET  /v1/snapshot     the latest power per workload for each server (key or token)
 
 Two ways to run it
-    * Single site (the default). One organisation runs its own processor. There
-      are no accounts: the dashboard opens straight to the data, and everything
-      collectors send belongs to this site. Collectors still need the site's
-      collector key, which is printed when the processor starts (or set it with
-      AAREKA_COLLECTOR_KEY). Anyone who can reach the processor's address can
-      see the dashboard, so keep it on an internal network or behind your own
-      proxy / single sign-on.
+    * Single site (the default). One organisation runs its own processor, with
+      no accounts. Collectors send with the site's collector key. Reading the
+      data needs a collector key or the site's admin token, and changing
+      settings needs the admin token. The admin token is printed once, as a
+      dashboard link, when it is created (or set it with AAREKA_ADMIN_TOKEN).
+      AAREKA_OPEN_DASHBOARD=1 restores open, no-token access, but only for
+      requests from this machine itself.
     * Accounts (AAREKA_ACCOUNTS=1). Many organisations share one processor, each
       with its own sign-up, login and collector key - for a hosted service.
     GET  /v1/org          the caller's org + its collector key (key or token)
@@ -79,7 +79,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -101,8 +101,15 @@ ALLOWED_MODES = {"passthrough", "vgpu", "mig"}
 
 # ------------------------------------------------------------ config / secrets
 # Single site unless AAREKA_ACCOUNTS turns accounts on (see the module docstring).
-ACCOUNTS = os.environ.get("AAREKA_ACCOUNTS", "").strip().lower() in ("1", "true", "yes", "on")
+def _truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+ACCOUNTS = _truthy("AAREKA_ACCOUNTS")
 SITE_ORG = "site"
+# Single site only: open, no-token access to the dashboard for requests from this
+# machine itself (the old behaviour). Off by default.
+OPEN_DASHBOARD = _truthy("AAREKA_OPEN_DASHBOARD") and not ACCOUNTS
 
 
 def load_keys() -> dict:
@@ -144,6 +151,13 @@ TOKEN_SECRET = os.environ.get("AAREKA_TOKEN_SECRET") or secrets.token_hex(32)
 if ACCOUNTS and not os.environ.get("AAREKA_TOKEN_SECRET"):
     log.warning("AAREKA_TOKEN_SECRET not set - using a random secret; logins will "
                 "not survive a restart. Set it in the environment for stability.")
+
+
+def hash_secret(secret: str) -> str:
+    """How collector keys and the admin token are stored: never in the clear.
+    They are long random values, so an unsalted SHA-256 is enough to make a
+    copied database useless for sending or reading data."""
+    return "sha256:" + hashlib.sha256(secret.encode()).hexdigest()
 
 
 def new_salt() -> str:
@@ -285,6 +299,10 @@ class Storage:
         for col in ("est_parts_w", "est_low_w", "est_high_w"):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE host_sources ADD COLUMN {col} REAL")
+        # Single site: the admin token, stored only as a hash.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS site_secrets(
+                name TEXT PRIMARY KEY, value_hash TEXT NOT NULL, created_at TEXT)""")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_gr_gpu ON gpu_readings(org_id, host, gpu_id, ts)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_i_org ON inference(org_id, received_at)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_ok_org ON org_keys(org_id)")
@@ -303,6 +321,17 @@ class Storage:
             c = sqlite3.connect(self.path, timeout=30)
             self._local.conn = c
         return c
+
+    def set_secret(self, name, value_hash) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO site_secrets(name,value_hash,created_at) VALUES(?,?,?)",
+            (name, value_hash, datetime.now(timezone.utc).isoformat()))
+        self.conn.commit()
+
+    def get_secret(self, name) -> Optional[str]:
+        r = self.conn.execute("SELECT value_hash FROM site_secrets WHERE name=?",
+                              (name,)).fetchone()
+        return r[0] if r else None
 
     def create_user(self, email, password_hash, salt, org_id) -> None:
         # INSERT OR REPLACE: re-running make_user for an email updates that account.
@@ -633,6 +662,58 @@ if SITE_KEY:
     print("\n  Aareka processor - single site (no accounts)\n"
           f"  Collector key: {SITE_KEY}\n"
           "  Set AAREKA_ORG_KEY to this on every collector.\n", flush=True)
+
+
+def new_admin_token() -> str:
+    """Make a new admin token, store its hash (replacing any earlier one) and
+    return it. It is shown to the person once and cannot be read back later."""
+    token = "adm_" + secrets.token_urlsafe(24)
+    STORE.set_secret("admin", hash_secret(token))
+    return token
+
+
+def _dashboard_link(token: str) -> str:
+    port = os.environ.get("PORT", "8080")
+    return f"http://127.0.0.1:{port}/#admin={token}"
+
+
+def _site_admin_token() -> None:
+    """Single site: AAREKA_ADMIN_TOKEN if set, else the token made on an earlier
+    start, else a new one - printed this one time only."""
+    if ACCOUNTS:
+        return
+    env_tok = (os.environ.get("AAREKA_ADMIN_TOKEN") or "").strip()
+    if env_tok:
+        STORE.set_secret("admin", hash_secret(env_tok))
+        return
+    if STORE.get_secret("admin"):
+        return
+    token = new_admin_token()
+    # stdout, not the log: logs are often shipped elsewhere
+    print("\n  Admin token (shown once, keep it safe): " + token +
+          "\n  Open the dashboard with it on this machine:\n    " + _dashboard_link(token) +
+          "\n  Lost it? Run: python ingest_api.py new-admin-token\n", flush=True)
+
+
+_site_admin_token()
+
+
+def _is_admin(authorization: Optional[str]) -> bool:
+    if ACCOUNTS or not authorization or not authorization.startswith("Bearer "):
+        return False
+    stored = STORE.get_secret("admin")
+    given = hash_secret(authorization[7:].strip())
+    return bool(stored) and hmac.compare_digest(stored, given)
+
+
+def _from_this_machine(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def _open_access(request: Request) -> bool:
+    """AAREKA_OPEN_DASHBOARD=1: no token needed, for requests from this machine."""
+    return OPEN_DASHBOARD and _from_this_machine(request)
 
 
 def org_for_api_key(api_key: str) -> Optional[str]:
@@ -1193,14 +1274,18 @@ def require_org(x_aareka_key: Optional[str] = Header(default=None,
     return org if ACCOUNTS else SITE_ORG
 
 
-def require_org_any(x_aareka_key: Optional[str] = Header(default=None,
+def require_org_any(request: Request,
+                    x_aareka_key: Optional[str] = Header(default=None,
                                                         alias="X-Aareka-Key"),
                     authorization: Optional[str] = Header(default=None)) -> str:
-    """Accept EITHER a collector key (machines) OR a Bearer login token (humans).
-    Both resolve to an org_id. Used by the read endpoints the dashboard calls.
-    In single-site mode there are no accounts: reads need no credentials."""
+    """Accept EITHER a collector key (machines) OR a Bearer token (humans): a
+    login token in accounts mode, the admin token in single-site mode. Used by
+    the read endpoints the dashboard calls."""
     if not ACCOUNTS:
-        return SITE_ORG
+        if (_open_access(request) or _is_admin(authorization)
+                or (x_aareka_key and org_for_api_key(x_aareka_key))):
+            return SITE_ORG
+        raise HTTPException(status_code=401, detail="admin token or collector key required")
     if x_aareka_key:
         org = org_for_api_key(x_aareka_key)
         if org:
@@ -1212,12 +1297,15 @@ def require_org_any(x_aareka_key: Optional[str] = Header(default=None,
     raise HTTPException(status_code=401, detail="invalid or missing credentials")
 
 
-def require_org_user(authorization: Optional[str] = Header(default=None)) -> str:
-    """A signed-in person only (Bearer login token). Changing settings rewrites
-    past figures, so a collector key - which machines hold - cannot do it.
-    In single-site mode there are no logins, so the dashboard can save them."""
+def require_org_user(request: Request,
+                     authorization: Optional[str] = Header(default=None)) -> str:
+    """A person only: a login token in accounts mode, the admin token in
+    single-site mode. Changing settings rewrites past figures, so a collector
+    key - which machines hold - cannot do it."""
     if not ACCOUNTS:
-        return SITE_ORG
+        if _open_access(request) or _is_admin(authorization):
+            return SITE_ORG
+        raise HTTPException(status_code=401, detail="admin token required to change settings")
     if authorization and authorization.startswith("Bearer "):
         payload = verify_token(authorization[7:].strip())
         if payload and payload.get("org"):
@@ -1252,7 +1340,9 @@ def dashboard():
 
 @app.get("/health")
 def health() -> dict:
+    # "auth" tells the dashboard which sign-in to offer; it reveals no secret
     return {"status": "ok", "mode": "accounts" if ACCOUNTS else "single-site",
+            "auth": "login" if ACCOUNTS else ("open-local" if OPEN_DASHBOARD else "admin-token"),
             "orgs_configured": len(KEYS)}
 
 
@@ -1453,6 +1543,14 @@ def org_info(org_id: str = Depends(require_org_any)) -> dict:
 
 
 if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["new-admin-token"]:
+        if ACCOUNTS:
+            sys.exit("accounts mode has logins, not an admin token")
+        tok = new_admin_token()
+        print("New admin token (the old one no longer works): " + tok +
+              "\nDashboard link on this machine: " + _dashboard_link(tok))
+        sys.exit(0)
     import uvicorn
     # Loopback by default: nothing outside this machine can reach the processor
     # until HOST says so (for example HOST=0.0.0.0 behind an HTTPS proxy).

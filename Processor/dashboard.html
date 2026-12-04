@@ -168,10 +168,63 @@ const NOT_REPORTED = 'Not reported';
 const infraOf = host => INFRA[((D.hosts || {})[host] || {}).source] || NOT_REPORTED;
 const perDay = w => { const k = w * 24 / 1000, c = energyCost(k); return c != null ? money(c) + '/day' : fmtKWh(k) + '/day'; };
 
+// ---------------------------------------------------------------- sign-in
+// Single site: the admin token (from the link the processor printed, or typed in).
+// Accounts mode: a login token from /v1/login. Kept in this browser only.
+const TOKEN_KEY = 'aareka_token';
+function readToken(){ try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+function keepToken(t){ try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (e) {} }
+function tokenFromLink(){
+  const m = /[#&]admin=([^&]+)/.exec(location.hash || '');
+  if (!m) return false;
+  keepToken(decodeURIComponent(m[1]));
+  history.replaceState(null, '', location.pathname + location.search);   // keep it out of the address bar
+  return true;
+}
+tokenFromLink();
+window.addEventListener('hashchange', () => { if (tokenFromLink()) load(); });
+const authHeaders = () => { const t = readToken(); return t ? {Authorization: 'Bearer ' + t} : {}; };
+class NeedSignIn extends Error {}
+
 async function get(path){
-  const r = await fetch(path, {cache: 'no-store'});
+  const r = await fetch(path, {cache: 'no-store', headers: authHeaders()});
+  if (r.status === 401) throw new NeedSignIn(path);
   if (!r.ok) throw new Error(path + ' → HTTP ' + r.status);
   return r.json();
+}
+
+async function showSignIn(){
+  let mode = 'admin-token';
+  try { mode = (await (await fetch('/health', {cache: 'no-store'})).json()).auth || mode; } catch (e) {}
+  const had = !!readToken();
+  $('updated').textContent = 'sign in needed';
+  $('err').innerHTML = '';
+  const login = mode === 'login';
+  $('main').innerHTML = '<div class="card" style="max-width:460px"><h2>Sign in</h2><div class="empty" style="text-align:left">' +
+    (had ? '<p><b>That ' + (login ? 'sign-in' : 'admin token') + ' was not accepted.</b></p>' : '') +
+    (login
+      ? '<p>Sign in with your account.</p><input id="si_email" type="email" placeholder="Email" style="width:100%;margin:6px 0">' +
+        '<input id="si_pw" type="password" placeholder="Password" style="width:100%;margin:6px 0">'
+      : '<p>This dashboard needs the <b>admin token</b> that the processor printed the first time it started. ' +
+        'Open the link it printed, or paste the token here. If it is lost, run ' +
+        '<code>python ingest_api.py new-admin-token</code> on the processor machine.</p>' +
+        '<input id="si_tok" type="password" placeholder="Admin token" style="width:100%;margin:6px 0">') +
+    '<button class="btn pri" id="si_go" style="margin-top:8px">Open dashboard</button>' +
+    '<div class="smsg" id="si_msg"></div></div></div>';
+  const go = async () => {
+    if (login) {
+      const r = await fetch('/v1/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({email: $('si_email').value, password: $('si_pw').value})});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.token) { $('si_msg').className = 'smsg bad'; $('si_msg').textContent = 'Email or password not recognised.'; return; }
+      keepToken(d.token);
+    } else {
+      keepToken($('si_tok').value.trim());
+    }
+    load();
+  };
+  $('si_go').onclick = go;
+  $('main').querySelectorAll('input').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') go(); });
 }
 
 // ---------------------------------------------------------------- state
@@ -194,7 +247,7 @@ async function load(){
     $('updated').textContent = 'not connected';
     $('err').innerHTML = '<div class="err"><b>Open this dashboard through the processor, not as a file.</b> ' +
       'Start the processor from the <code>Processor</code> folder:<div class="boundary">' +
-      '<code>uvicorn ingest_api:app --host 127.0.0.1 --port 8080</code></div>' +
+      '<code>python ingest_api.py</code></div>' +
       'then open <b>http://localhost:8080</b> (or your processor\'s address) in the browser.</div>';
     return;
   }
@@ -207,6 +260,7 @@ async function load(){
     render();
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString() + ' · refreshes every minute';
   } catch (e) {
+    if (e instanceof NeedSignIn) return showSignIn();
     $('err').innerHTML = '<div class="err">Could not load data from the processor (' + esc(e.message) +
       '). Is it still running? Retrying every minute.</div>';
   }
@@ -538,9 +592,11 @@ function collect(){
 async function save(confirm){
   const msg = (t, cls) => { $('smsg').className = 'smsg ' + (cls || ''); $('smsg').innerHTML = t; };
   try {
-    const r = await fetch('/v1/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'},
+    const r = await fetch('/v1/settings', {method: 'PUT', headers: Object.assign({'Content-Type': 'application/json'}, authHeaders()),
       body: JSON.stringify({settings: collect(), confirm_recalculation: confirm})});
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401) return msg('Only the admin can change settings: sign in with the admin token.', 'bad');
+    if (r.status === 429) return msg(esc(d.detail || 'Too many changes; wait a minute and try again.'), 'bad');
     if (r.status === 409 && d.detail && d.detail.requires_confirmation) return confirmBox(d.detail);
     if (r.status === 400) return msg(((d.detail || {}).errors || ['Please check the values.']).map(esc).join('<br>'), 'bad');
     if (!r.ok) return msg('Could not save (HTTP ' + r.status + ').', 'bad');
@@ -567,7 +623,7 @@ function confirmBox(detail){
 }
 
 load();
-if (!DEMO && location.protocol !== 'file:') setInterval(() => { if (!document.querySelector('.modal-bg') && !(document.activeElement && document.activeElement.closest('#setcard'))) load(); }, 60000);
+if (!DEMO && location.protocol !== 'file:') setInterval(() => { if (!document.querySelector('.modal-bg') && !$('si_go') && !(document.activeElement && document.activeElement.closest('#setcard'))) load(); }, 60000);
 </script>
 </body>
 </html>

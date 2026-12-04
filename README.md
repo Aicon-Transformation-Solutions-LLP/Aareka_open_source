@@ -213,7 +213,9 @@ shows GPU hours and kWh only. It never makes up a price.
 
 **Changing a threshold** asks you to confirm first, because past figures will change.
 Aareka keeps every raw reading (utilisation, memory and power) and recalculates past
-states, spells and totals with the new threshold.
+states, spells and totals with the new threshold. Because that replays every stored
+reading, it can run at most once a minute, and settings can be saved at most ten times a
+minute (`AAREKA_RECALC_MIN_INTERVAL_S` and `AAREKA_SETTINGS_PER_MINUTE` change these).
 
 **What it needs:** collector version 0.6.0 or newer in `local` mode, which sends each GPU's
 utilisation, memory and model name. GPUs that report through an older collector are shown

@@ -1242,6 +1242,43 @@ def settings_view(org_id: str) -> dict:
     }
 
 
+# A threshold change replays every stored GPU reading under WASTE_LOCK, which
+# also holds up incoming batches. These limits stop that being triggered over
+# and over: at most SETTINGS_PER_MINUTE saves per minute, and at most one
+# recalculation every RECALC_MIN_INTERVAL_S seconds, per organisation.
+SETTINGS_PER_MINUTE = max(1, int(os.environ.get("AAREKA_SETTINGS_PER_MINUTE", "10")))
+RECALC_MIN_INTERVAL_S = max(0, int(os.environ.get("AAREKA_RECALC_MIN_INTERVAL_S", "60")))
+_RATE_LOCK = threading.Lock()
+_SETTINGS_CALLS: dict = {}       # org -> recent save times
+_LAST_RECALC: dict = {}          # org -> time the last recalculation started
+
+
+def _too_many(retry_after: float, why: str) -> HTTPException:
+    secs = max(1, math.ceil(retry_after))
+    return HTTPException(status_code=429, headers={"Retry-After": str(secs)},
+                         detail=f"{why} Try again in {secs} s.")
+
+
+def _check_settings_rate(org_id: str) -> None:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        calls = [t for t in _SETTINGS_CALLS.get(org_id, []) if t > now - 60]
+        if len(calls) >= SETTINGS_PER_MINUTE:
+            _SETTINGS_CALLS[org_id] = calls
+            raise _too_many(calls[0] + 60 - now, "Too many settings changes.")
+        _SETTINGS_CALLS[org_id] = calls + [now]
+
+
+def _claim_recalculation(org_id: str) -> None:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        last = _LAST_RECALC.get(org_id)
+        if last is not None and now - last < RECALC_MIN_INTERVAL_S:
+            raise _too_many(last + RECALC_MIN_INTERVAL_S - now,
+                            "Past figures were recalculated a moment ago.")
+        _LAST_RECALC[org_id] = now
+
+
 def save_settings(org_id: str, body: SettingsIn) -> dict:
     clean, errors = waste.clean_settings(body.settings)
     if errors:
@@ -1254,6 +1291,8 @@ def save_settings(org_id: str, body: SettingsIn) -> dict:
             raise HTTPException(status_code=409, detail={
                 "requires_confirmation": True, "changed": changed,
                 "message": waste.RECALC_MESSAGE})
+        if changed:
+            _claim_recalculation(org_id)
         STORE.save_settings(org_id, clean)
         replayed = STORE.rebuild_waste(org_id, new_th) if changed else 0
     log.info("settings saved org=%s thresholds_changed=%s readings_recalculated=%d",
@@ -1529,7 +1568,9 @@ def put_settings(body: SettingsIn, org_id: str = Depends(require_org_user)) -> d
     """Replace the account's settings. Values left out are not set. If a waste
     threshold changes, past GPU states, idle spells and waste totals are
     recalculated from the stored readings - only with confirm_recalculation,
-    otherwise 409 with the message to show. Recalculation sends no tickets."""
+    otherwise 409 with the message to show. Recalculation sends no tickets.
+    Rate-limited: 429 with Retry-After when called too often."""
+    _check_settings_rate(org_id)
     return save_settings(org_id, body)
 
 
